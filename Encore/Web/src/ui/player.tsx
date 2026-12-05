@@ -636,8 +636,8 @@ export function Player({ type, id, videoId }: { type: string; id: string; videoI
           {note && <span class="note glass">{note}</span>}
           {struggling && (
             <span class="struggle glass">
-              <span>Playback is stuttering.</span>
-              <button class="pill primary small" onClick={() => switchSource()}>Switch to {struggling.quality || "a Lighter Source"}</button>
+              <span>Your connection is struggling.</span>
+              <button class="pill primary small" onClick={() => switchSource()}>{struggling.quality && struggling.quality !== live.current.prepared?.candidate?.quality ? `Switch to ${struggling.quality}` : "Use a Lighter Copy"}</button>
               <button class="icon" aria-label="Keep this source" onClick={() => setStruggling(null)}><Close /></button>
             </span>
           )}

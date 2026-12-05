@@ -114,6 +114,8 @@ export function TitlePage({ type, id, focus }: { type: string; id: string; focus
       <Backdrop src={meta || extras ? art.backdrop(withArt) : undefined} />
       <div class="shade" style={{ opacity: shade }} />
       <button class="back glass" aria-label="Back" onClick={() => back()}><Left /></button>
+      {/* At the page's top level: inside the animated details it would sit under the rows below. */}
+      {choosing && meta && <SourcesSheet meta={meta} video={video} title={[tag, video ? videoTitle(video) : meta.name].filter(Boolean).join(" · ")} onClose={() => setChoosing(false)} />}
 
       <div class="top">
         {meta ? (
@@ -129,7 +131,6 @@ export function TitlePage({ type, id, focus }: { type: string; id: string; focus
               </button>
               <button class="pill secondary round" aria-label="Sources" title="Sources" onClick={() => setChoosing(true)}><List /></button>
             </div>
-            {choosing && <SourcesSheet meta={meta} video={video} title={[tag, video ? videoTitle(video) : meta.name].filter(Boolean).join(" · ")} onClose={() => setChoosing(false)} />}
             {resuming && item && (
               <div class="resume"><div class="bar"><i style={{ width: `${progressOf(item) * 100}%` }} /></div>{minutes(left)} left</div>
             )}

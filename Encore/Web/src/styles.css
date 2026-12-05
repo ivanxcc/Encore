@@ -525,3 +525,7 @@ video::cue { background: rgba(0, 0, 0, 0.5); color: #fff; font-family: system-ui
   .person-top h1 { font-size: 1.5rem; }
   .name-field { flex: 1 1 100%; width: auto; }
 }
+/* The Sources list stands clearly in front of the page: nearly solid, over a darker veil. */
+.sources { background: rgba(28, 28, 31, 0.97); }
+.lite .sources { background: #1c1c1f; }
+.scrim.dim:has(+ .sources) { background: rgba(0, 0, 0, 0.62); backdrop-filter: blur(0.4rem); -webkit-backdrop-filter: blur(0.4rem); }

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { go } from "../lib/core";
 import type { Meta, Video } from "../lib/api";
 import { languageName } from "../lib/lang";
-import { chosenSource, sources, type Candidate } from "../lib/play";
+import { chosenSource, playable, sources, type Candidate } from "../lib/play";
 import { Close } from "./icons";
 
 export function SourcesSheet({ meta, video, title, onClose, onPick }: { meta: Meta; video?: Video; title: string; onClose: () => void; onPick?: (c: Candidate) => void }) {
@@ -12,10 +12,14 @@ export function SourcesSheet({ meta, video, title, onClose, onPick }: { meta: Me
   const first = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     let live = true;
-    sources(meta, video).then((l) => live && setList(l), () => live && setList([]));
+    // Copies Encore wouldn't choose by itself (filmed in a cinema, below 720p) come last.
+    sources(meta, video).then((l) => { const good = playable(l); if (live) setList([...good, ...l.filter((c) => !good.includes(c))]); }, () => live && setList([]));
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); onClose(); } };
     addEventListener("keydown", onKey);
-    return () => { live = false; removeEventListener("keydown", onKey); };
+    // The page behind stays put while the list scrolls.
+    const html = document.documentElement, before = html.style.overflow;
+    html.style.overflow = "hidden";
+    return () => { live = false; removeEventListener("keydown", onKey); html.style.overflow = before; };
   }, []);
   useEffect(() => { first.current?.focus({ preventScroll: true }); }, [list]);
   const play = (c: Candidate) => {
@@ -49,6 +53,8 @@ export function SourcesSheet({ meta, video, title, onClose, onPick }: { meta: Me
                   {c.langs.includes("multi") && <i>Several languages</i>}
                   {c.hdr && <i>HDR</i>}
                   {c.hevc && <i>HEVC</i>}
+                  {c.cam && <i class="slow">Filmed in a cinema</i>}
+                  {c.quality === "SD" && <i class="slow">Below 720p</i>}
                 </span>
               </span>
             </button>

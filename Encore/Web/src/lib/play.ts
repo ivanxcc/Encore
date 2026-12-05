@@ -30,8 +30,16 @@ export const useNativeHls = (() => {
 export interface Candidate {
   label: string; url: string; headers?: Record<string, string>; score: number; quality: string;
   /** For the source list: the add-on's line, the size, the languages it says it has, ready now. */
-  name: string; size?: string; langs: string[]; cached: boolean; hdr: boolean; hevc: boolean;
+  name: string; size?: string; bytes?: number; langs: string[]; cached: boolean; hdr: boolean; hevc: boolean;
+  /** Filmed in a cinema (CAM, TS, telesync, screener): never chosen by Encore, only by hand. */
+  cam: boolean;
 }
+
+// Release names for copies filmed or captured in a cinema, as words (after dots and brackets become spaces).
+const CAM = /\b(cam|camrip|hdcam|hqcam|cam ?rip|ts|hdts|tsrip|telesync|tc|hdtc|telecine|scr|screener|dvdscr|bdscr|r5|pdvd|predvd|predvdrip)\b/;
+
+/** Sources Encore may choose by itself: never a cinema copy, never below 720p. */
+export const playable = (list: Candidate[]) => list.filter((c) => !c.cam && c.quality !== "SD");
 
 // Flags add-ons use for a release's languages, by country.
 const FLAG_LANG: Record<string, string> = { GB: "en", US: "en", AU: "en", CA: "en", RU: "ru", IT: "it", ES: "es", MX: "es", AR: "es",
@@ -78,24 +86,29 @@ export function rank(list: Stream[]): Candidate[] {
     else if (langs.length) score -= 3500;
     if (has("x265", "hevc", "h265", "h.265", "av1")) score -= 1500; else if (has("x264", "h264", "h.264", "avc")) score += 600; else score += 150;
     if (has("hdr", "dolby vision", "dovi", ".dv.", " dv ", "10bit", "10-bit")) score -= 1200;
-    const quality = has("2160p", "4k", "uhd") ? "4K" : has("1080p") ? "1080p" : has("720p") ? "720p" : has("480p", " sd ") ? "SD" : "";
-    score += quality === "4K" ? -900 : quality === "1080p" ? 300 : quality === "720p" ? 240 : 60;
+    const words = " " + t.replace(/[._\-\[\]()|/+,:]+/g, " ") + " ";
+    const quality = /\b(2160p|4k|uhd)\b/.test(words) ? "4K" : /\b1080[pi]\b/.test(words) ? "1080p" : /\b720p\b/.test(words) ? "720p"
+      : /\b(576p|480p|360p|240p|sd|sdtv|dvdrip|xvid)\b/.test(words) ? "SD" : "";
+    const cam = CAM.test(words);
+    // 1080p first whenever one is ready; 720p when it isn't; anything less only by hand.
+    score += quality === "4K" ? -900 : quality === "1080p" ? 900 : quality === "720p" ? 250 : quality === "SD" ? -2500 : 0;
+    if (cam) score -= 20000;
     // Settings › Quality: sharper than allowed only when nothing else is ready.
     const cap = prefs.value.quality;
     if (cap === "720p" && (quality === "1080p" || quality === "4K")) score -= 2500;
     if (cap === "720p" && quality === "720p") score += 200;
     if (cap === "1080p" && quality === "4K") score -= 1500;
     if (has("remux", "bdremux")) score -= 500;
-    if (has(" cam ", "hdcam", "telesync", " ts ")) score -= 5000;
     if (has("aac")) score += 250;
     if (has("web-dl", "webdl", "webrip", "web ")) score += 120;
     if (/\.mp4\b/.test(t)) score += 120;
     const rate = /(\d+(?:\.\d+)?)\s*mbps/.exec(t);
     if (rate) score -= Math.max(0, parseFloat(rate[1]) - 8) * 60;
     const size = /(\d+(?:[.,]\d+)?)\s*(gb|gib|mb|mib)\b/i.exec(text);
+    const bytes = size ? parseFloat(size[1].replace(",", ".")) * (/^g/i.test(size[2]) ? 1e9 : 1e6) : undefined;
     return { label: text.replace(/\s+/g, " ").slice(0, 120), url: s.url || "", headers: s.behaviorHints?.proxyHeaders?.request, score, quality,
       name: (s.name || "").replace(/\s+/g, " ").trim(), size: size ? `${size[1].replace(",", ".")} ${size[2].toUpperCase().replace("IB", "B")}` : undefined,
-      langs, cached, hdr: has("hdr", "dolby vision", "dovi", ".dv.", " dv "), hevc: has("x265", "hevc", "h265", "h.265") };
+      bytes, cam, langs, cached, hdr: has("hdr", "dolby vision", "dovi", ".dv.", " dv "), hevc: has("x265", "hevc", "h265", "h.265") };
   }).filter((c) => c.url && /^https?:/.test(c.url)).sort((a, b) => b.score - a.score);
 }
 
@@ -118,10 +131,17 @@ export interface Prepared {
 }
 
 const QUALITY_RANK: Record<string, number> = { "4K": 4, "1080p": 3, "720p": 2, SD: 1 };
-/** Sources lighter than the one playing: a lower resolution, best first. */
+/** Sources lighter than the one playing, best first: a lower resolution down to 720p, or at 720p a
+ * smaller file (a lower bitrate). Never a cinema copy, never below 720p. */
 export function lighter(p: Prepared): Candidate[] {
   const now = QUALITY_RANK[p.candidate?.quality || ""] ?? 3;
-  return (p.alternatives || []).filter((c) => c.url !== p.candidate?.url && (QUALITY_RANK[c.quality] ?? 3) < now);
+  const size = p.candidate?.bytes;
+  return playable(p.alternatives || []).filter((c) => {
+    if (c.url === p.candidate?.url || !c.cached) return false;
+    const rank = QUALITY_RANK[c.quality] ?? 0;
+    if (rank < 2) return false;
+    return rank < now || (rank === now && rank === 2 && !!size && !!c.bytes && c.bytes < size * 0.7);
+  });
 }
 
 const prepared = new Map<string, { at: number; startAt: number; promise: Promise<Prepared>; preview: boolean }>();
@@ -163,7 +183,13 @@ export function prepare(meta: Meta, video: Video | undefined, startAt: number, o
     const convertible: Candidate[] = [];
     // Ahead of Play, only sources that are ready now: asking for one that isn't can start a download
     // on the debrid account.
-    const order = options.candidate ? [options.candidate, ...found.filter((c) => c.url !== options.candidate!.url)] : found;
+    // By itself Encore never plays a cinema copy or anything below 720p; chosen by hand, anything goes.
+    const auto = playable(found);
+    const order = options.candidate ? [options.candidate, ...auto.filter((c) => c.url !== options.candidate!.url)] : auto;
+    if (!order.length) {
+      return { decision: null, candidate: null, startAt, alternatives: found, timings: { sourcesMs, relayMs: 0, tried: 0 },
+        problem: "Only poor copies were found so far (filmed in a cinema, or below 720p). You can still choose one from Sources on the title's page." };
+    }
     const tryList = options.preview ? order.filter((c) => c.cached).slice(0, 2) : order.slice(0, 6);
     for (const candidate of tryList) {
       tried++;
