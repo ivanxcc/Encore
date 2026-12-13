@@ -196,9 +196,7 @@ final class MPVEngine: ObservableObject, PlayerEngine {
         ]
         let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("mpv-buffer", isDirectory: true)
-        let free = (try? folder?.deletingLastPathComponent()
-            .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? 0
-        if let folder, free > Int64(disk + 2500) << 20,
+        if let folder, freeSpace(at: folder.deletingLastPathComponent()) > Int64(disk + 2500) << 20,
            (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil {
             bufferBytes = disk << 20
             options += [("cache-on-disk", "yes"), ("demuxer-cache-dir", folder.path), ("demuxer-max-bytes", "\(disk)MiB")]
@@ -207,6 +205,15 @@ final class MPVEngine: ObservableObject, PlayerEngine {
             options += [("demuxer-max-bytes", "400MiB")]
         }
         return options
+    }
+
+    /// Free space on the volume holding the buffer (tvOS has only the plain measure).
+    private static func freeSpace(at url: URL) -> Int64 {
+        #if os(tvOS)
+        return Int64((try? url.resourceValues(forKeys: [.volumeAvailableCapacityKey]))?.volumeAvailableCapacity ?? 0)
+        #else
+        return (try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? 0
+        #endif
     }
 
     /// Every two seconds while a file plays: how fast it's arriving, how much is buffered, and the video's
