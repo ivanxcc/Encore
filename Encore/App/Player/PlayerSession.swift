@@ -64,6 +64,20 @@ final class PlayerSession: ObservableObject {
     /// Segments the viewer already skipped or watched through, so the button does not come back.
     private var dismissedSegments: Set<SkipSegment> = []
 
+    // Keeping up: every source found (best first), the ones the current plan was made from, stalls
+    // while playing, and a smoother source offered when the connection can't carry this one.
+    private var allCandidates: [RankedStream] = []
+    private var planCandidates: [RankedStream] = []
+    private var stalls: [Date] = []
+    private var stallStarted: Date?
+    private var stallCheck: Task<Void, Never>?
+    private var smoother: RankedStream?
+    private var smootherOfferedAt: Date?
+    /// The title's length from its details, until the player knows the file's own.
+    private var runtimeHint: TimeInterval?
+    /// Playing a downloaded file: its speed is the disk's, not the connection's.
+    private var playingLocal = false
+
     init(request: PlaybackRequest) {
         meta = request.meta
         video = request.video
@@ -99,6 +113,8 @@ final class PlayerSession: ObservableObject {
     func close() {
         guard !closed else { return }
         recordProgress(force: true)
+        if !playingLocal, let measured = mpv?.measuredBitsPerSecond { StreamSpeed.record(measured) }
+        stallCheck?.cancel()
         closed = true
         segmentsTask?.cancel()
         watchdog?.cancel()
@@ -121,6 +137,7 @@ final class PlayerSession: ObservableObject {
         guard let app, !closed else { return }
         phase = .finding
         // Downloaded: straight from disk, no add-ons, no network (the next episode too, if it's downloaded).
+        playingLocal = downloadedFile != nil
         if let file = downloadedFile {
             plan = PlaybackPlan(localFile: file, title: title).attempts
             attemptIndex = 0
@@ -130,11 +147,29 @@ final class PlayerSession: ObservableObject {
         let candidates: [RankedStream]
         if let explicit {
             candidates = [explicit]
+            allCandidates = []
         } else {
-            candidates = await app.session.rankedStreams(type: meta.type, id: video?.id ?? meta.id,
-                                                         limits: NetworkMonitor.shared.limits)
+            // The title's length is looked up alongside the sources (it turns a file's size into its
+            // bitrate); then the sources are ranked against the speed they've been arriving at, so a file
+            // this connection can't carry (a 4K remux over a slow host) isn't the first choice.
+            let addons = app.settings.addons
+            let service = app.session.addonService
+            let type = meta.type, metaID = meta.id
+            async let details = try? service.meta(type: type, id: metaID, in: addons)
+            let found = await app.session.rankedStreams(type: meta.type, id: video?.id ?? meta.id,
+                                                        limits: NetworkMonitor.shared.limits)
+            let detail = await details
+            runtimeHint = Bandwidth.runtime(from: detail?.runtime)
+            if let speed = StreamSpeed.bandwidth(runtime: runtimeHint) {
+                candidates = StreamRanking.adjust(found, for: speed)
+            } else {
+                candidates = found
+            }
+            allCandidates = candidates
         }
         guard !closed else { return }
+        planCandidates = candidates
+        resetStalls()
         plan = PlaybackPlan(candidates: candidates, explicit: explicit != nil,
                             streamingServer: app.settings.streamingServer, title: title).attempts
         attemptIndex = 0
@@ -239,6 +274,7 @@ final class PlayerSession: ObservableObject {
             updateAction()
         case let .buffering(buffering):
             isBuffering = buffering
+            noteBuffering(buffering)
         case .ended:
             recordProgress(force: true, finished: true)
             // After "Watch Credits" (or with nothing after this), the end of the episode closes the player
@@ -293,10 +329,13 @@ final class PlayerSession: ObservableObject {
 
     private func updateAction() {
         let next: PlayerAction?
+        if let at = smootherOfferedAt, Date().timeIntervalSince(at) > 45 { smoother = nil }   // not wanted
         if let countdown = upNextCountdown, nextEpisode != nil {
             next = .nextEpisode(countdown: countdown)
         } else if upNextDeclined, nextEpisode != nil {
             next = .nextEpisode(countdown: nil)
+        } else if let smoother {
+            next = .smootherSource(smoother.traits.resolution.label ?? "HD")
         } else if let segment = skipSegments.first(where: { $0.isActive(at: position) && !dismissedSegments.contains($0) }) {
             // Closing credits offer the next episode; anything else (opening credits too) offers a skip.
             let closing = segment.kind == .credits && duration > 0 && segment.start >= duration * 0.6
@@ -316,12 +355,86 @@ final class PlayerSession: ObservableObject {
             action = nil
         case .nextEpisode:
             playNext()
+        case .smootherSource:
+            switchToSmoother()
         case nil:
             break
         }
     }
 
     var canPlayNext: Bool { nextEpisode != nil }
+
+    // MARK: Keeping up
+
+    private func resetStalls() {
+        stalls = []
+        stallStarted = nil
+        stallCheck?.cancel()
+        smoother = nil
+    }
+
+    /// Stops to refill while playing (not just after a seek). Two in three minutes, or one that lasts,
+    /// and the source is too much for the connection: a smoother one is offered.
+    private func noteBuffering(_ buffering: Bool) {
+        guard phase == .playing, engineKind == .mpv, !playingLocal, let mpv else { return }
+        if buffering {
+            if let seek = mpv.lastSeekAt, Date().timeIntervalSince(seek) < 4 { return }
+            stallStarted = Date()
+            stallCheck?.cancel()
+            stallCheck = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(8))
+                guard !Task.isCancelled, let self, self.isBuffering else { return }
+                self.considerSmoother()
+            }
+        } else if let started = stallStarted {
+            stallCheck?.cancel()
+            stallStarted = nil
+            let now = Date()
+            stalls = stalls.filter { now.timeIntervalSince($0) < 180 } + [now]
+            if stalls.count >= 2 || now.timeIntervalSince(started) >= 6 { considerSmoother() }
+        }
+    }
+
+    private func considerSmoother() {
+        guard smoother == nil, !closed, let app, let measured = mpv?.measuredBitsPerSecond else { return }
+        if let at = smootherOfferedAt, Date().timeIntervalSince(at) < 600 { return }   // asked recently
+        StreamSpeed.record(measured)
+        guard attemptIndex < plan.count, plan[attemptIndex].candidate < planCandidates.count else { return }
+        let current = planCandidates[plan[attemptIndex].candidate]
+        let runtime = duration > 600 ? duration : runtimeHint
+        let speed = Bandwidth(bitsPerSecond: measured, runtime: runtime)
+        if allCandidates.isEmpty {
+            // Picked by hand: look the other sources up now, then decide.
+            Task { [weak self] in
+                guard let self else { return }
+                let found = await app.session.rankedStreams(type: self.meta.type, id: self.video?.id ?? self.meta.id)
+                guard !self.closed, !found.isEmpty else { return }
+                self.allCandidates = found
+                self.considerSmoother()
+            }
+            return
+        }
+        guard let lighter = speed.smoother(than: current, in: allCandidates) else { return }
+        smoother = lighter
+        smootherOfferedAt = Date()
+        updateAction()
+    }
+
+    /// Carries on from here on the smoother source (and back on this one if it won't start).
+    private func switchToSmoother() {
+        guard let app, let lighter = smoother, attemptIndex < plan.count,
+              plan[attemptIndex].candidate < planCandidates.count else { return }
+        let current = planCandidates[plan[attemptIndex].candidate]
+        smoother = nil
+        action = nil
+        if position > 5 { resumeAt = position }
+        planCandidates = [lighter, current]
+        plan = PlaybackPlan(candidates: planCandidates, explicit: false,
+                            streamingServer: app.settings.streamingServer, title: title).attempts
+        attemptIndex = 0
+        resetStalls()
+        runAttempt()
+    }
 
     // MARK: Progress
 
@@ -379,6 +492,8 @@ final class PlayerSession: ObservableObject {
     func playNext() {
         guard !closed, let next = nextEpisode else { return }
         recordProgress(force: true, finished: true)
+        if !playingLocal, let measured = mpv?.measuredBitsPerSecond { StreamSpeed.record(measured) }
+        smootherOfferedAt = nil
         countdownTask?.cancel()
         segmentsTask?.cancel()
         upNextCountdown = nil

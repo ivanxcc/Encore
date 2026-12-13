@@ -11,6 +11,24 @@ struct PlaybackInfo: Equatable {
     var hardwareDecoding = false
     var audioCodec: String?
     var audioChannels = 0
+    /// How fast the file is arriving right now, how much is buffered ahead, and the video's own bitrate.
+    var downloadBitsPerSecond = 0.0
+    var bufferedSeconds = 0.0
+    var videoBitsPerSecond = 0.0
+
+    /// "Network 120 Mbps · 2 min buffered · video 58 Mbps": whether the connection keeps up, at a glance.
+    var networkLine: String {
+        guard downloadBitsPerSecond > 0 || bufferedSeconds > 0 else { return "" }
+        var parts = ["Network \(Self.mbps(downloadBitsPerSecond))"]
+        let ahead = Int(bufferedSeconds)
+        parts.append(ahead >= 120 ? "\(ahead / 60) min buffered" : "\(ahead) s buffered")
+        if videoBitsPerSecond > 0 { parts.append("video \(Self.mbps(videoBitsPerSecond))") }
+        return parts.joined(separator: " · ")
+    }
+
+    private static func mbps(_ bits: Double) -> String {
+        bits >= 10_000_000 ? "\(Int((bits / 1_000_000).rounded())) Mbps" : String(format: "%.1f Mbps", bits / 1_000_000)
+    }
 
     var resolutionLabel: String? {
         switch max(width, height * 16 / 9) {

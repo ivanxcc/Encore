@@ -29,6 +29,12 @@ final class MPVEngine: ObservableObject, PlayerEngine {
     private let eventQueue = DispatchQueue(label: "encore.mpv.events", qos: .userInitiated)
     private var started = false
     private var pendingSubtitles: [Subtitle] = []
+    /// How fast the source has actually been arriving (bits/s), averaged over the moments mpv was reading
+    /// as fast as it could (the buffer not yet full). Nil until there's a fair sample.
+    private(set) var measuredBitsPerSecond: Double?
+    /// When the viewer last jumped: a pause to refill right after a seek is expected, not a struggle.
+    private(set) var lastSeekAt: Date?
+    private var networkTimer: Timer?
     private var retainedSelf: Unmanaged<MPVEngine>?
 
     init() {
@@ -107,7 +113,7 @@ final class MPVEngine: ObservableObject, PlayerEngine {
             ("gpu-context", "moltenvk"),
             // Hardware decode for H.264/HEVC/VP9 (and AV1 on chips that have it); libmpv falls back to software
             // per stream, which is why MKV, 10-bit HEVC, and AV1 that the stock iOS player rejects still play.
-            ("hwdec", "videotoolbox"),
+            ("hwdec", "videotoolbox,videotoolbox-copy"),   // the copying variant if the direct one can't attach
             ("hwdec-codecs", "all"),
             // HDR: tag the output with the content's own transfer function (set per file in applyDynamicRange),
             // measure peaks for tone mapping only when the display cannot show HDR.
@@ -121,10 +127,6 @@ final class MPVEngine: ObservableObject, PlayerEngine {
             ("ao", Self.audioOutputDriver),
             ("audio-channels", AudioSessionConfigurator.mpvChannelPolicy(granted: grantedChannels)),
             ("audio-normalize-downmix", "yes"),
-            ("cache", "yes"),
-            ("demuxer-max-bytes", "400MiB"),
-            ("demuxer-max-back-bytes", "100MiB"),
-            ("demuxer-readahead-secs", "45"),
             ("network-timeout", "25"),
             ("keep-open", "no"),
             ("idle", "yes"),
@@ -140,6 +142,7 @@ final class MPVEngine: ObservableObject, PlayerEngine {
             ("subs-fallback", "default"),
             ("user-agent", "Encore/1.0"),
         ]
+        options += Self.cacheOptions
         options += VideoQuality.current.mpvOptions
         for (name, value) in options { mpv_set_option_string(mpv, name, value) }
         guard mpv_initialize(mpv) >= 0 else {
@@ -163,6 +166,67 @@ final class MPVEngine: ObservableObject, PlayerEngine {
             guard let context else { return }
             Unmanaged<MPVEngine>.fromOpaque(context).takeUnretainedValue().wakeUp()
         }, retained.toOpaque())
+    }
+
+    // MARK: Buffering
+
+    /// How far ahead the buffer may reach, in bytes.
+    private static var bufferBytes = 400 << 20
+
+    /// A deep buffer, so a high-bitrate file (a 4K remux averages 60-90 Mbit/s and peaks far above)
+    /// rides out its peaks and the host's slow moments instead of stopping. It is kept on disk, not in
+    /// memory (Apple TV ends apps that use too much), when there's room: up to 1.5 GB ahead on Apple TV,
+    /// about 3 minutes of a remux. After running dry, playback waits for 5 seconds of video before it
+    /// carries on, rather than 1, so it doesn't stop again a moment later. A dropped connection to the
+    /// source is reopened where it was.
+    private static var cacheOptions: [(String, String)] {
+        #if os(tvOS)
+        let disk = 1500
+        #elseif os(iOS)
+        let disk = 1000
+        #else
+        let disk = 2000
+        #endif
+        var options: [(String, String)] = [
+            ("cache", "yes"),
+            ("demuxer-readahead-secs", "900"),
+            ("demuxer-max-back-bytes", "150MiB"),
+            ("cache-pause-wait", "5"),
+            ("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=6"),
+        ]
+        let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("mpv-buffer", isDirectory: true)
+        let free = (try? folder?.deletingLastPathComponent()
+            .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? 0
+        if let folder, free > Int64(disk + 2500) << 20,
+           (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil {
+            bufferBytes = disk << 20
+            options += [("cache-on-disk", "yes"), ("demuxer-cache-dir", folder.path), ("demuxer-max-bytes", "\(disk)MiB")]
+        } else {
+            bufferBytes = 400 << 20   // little room: in memory, as before
+            options += [("demuxer-max-bytes", "400MiB")]
+        }
+        return options
+    }
+
+    /// Every two seconds while a file plays: how fast it's arriving, how much is buffered, and the video's
+    /// bitrate, for the info panel; and the speed the source really gives, while the buffer is filling.
+    private func sampleNetwork() {
+        guard handle != nil else { return }
+        let speed = (Double(string("cache-speed") ?? "") ?? 0) * 8
+        let ahead = Double(string("demuxer-cache-duration") ?? "") ?? 0
+        let bitrate = Double(string("video-bitrate") ?? "") ?? 0
+        let bytesAhead = Double(string("demuxer-cache-state/fw-bytes") ?? "") ?? 0
+        // Reading flat out only while there's room to fill: a full buffer reads slowly on purpose.
+        let filling = ahead < 880 && bytesAhead < Double(Self.bufferBytes) * 0.9
+        if filling, speed > 500_000 {
+            measuredBitsPerSecond = measuredBitsPerSecond.map { $0 * 0.75 + speed * 0.25 } ?? speed
+        }
+        var next = info
+        next.downloadBitsPerSecond = speed
+        next.bufferedSeconds = ahead
+        next.videoBitsPerSecond = bitrate
+        if next != info { info = next }
     }
 
     /// The largest display's pixel size in landscape, capped at 4K so Intel and older Macs with 5K/6K
@@ -207,6 +271,11 @@ final class MPVEngine: ObservableObject, PlayerEngine {
         let headers = source.headers.map { "\($0.key): \($0.value)" }.joined(separator: ",")
         mpv_set_property_string(mpv, "http-header-fields", headers)
         mpv_set_property_string(mpv, "force-media-title", source.title)
+        measuredBitsPerSecond = nil
+        networkTimer?.invalidate()
+        networkTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sampleNetwork() }
+        }
         var args = ["loadfile", source.url.absoluteString, "replace"]
         if startAt > 1 { args += ["-1", "start=\(Int(startAt))"] }
         command(args)
@@ -256,6 +325,7 @@ final class MPVEngine: ObservableObject, PlayerEngine {
     func pause() { setPaused(true) }
 
     func seek(to seconds: TimeInterval) {
+        lastSeekAt = Date()
         command(["seek", String(max(0, seconds)), "absolute+keyframes"])
     }
 
@@ -272,6 +342,8 @@ final class MPVEngine: ObservableObject, PlayerEngine {
     }
 
     func stop() {
+        networkTimer?.invalidate()
+        networkTimer = nil
         DisplayModeMatcher.reset()
         #if os(iOS) || os(tvOS)
         lifecycleTokens.forEach(NotificationCenter.default.removeObserver)

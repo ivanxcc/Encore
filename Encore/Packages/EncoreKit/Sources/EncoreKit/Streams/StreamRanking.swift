@@ -156,7 +156,7 @@ public enum StreamRanking {
     /// direct link beats a torrent that has to find peers), it must not be junk (CAM), then quality up
     /// to the user's cap, then size as a proxy for bitrate. Add-on order breaks ties.
     public static func rank(_ groups: [StreamGroup], preferences: StreamPreferences,
-                            torrentsPlayable: Bool, limits: NetworkLimits? = nil) -> [RankedStream] {
+                            torrentsPlayable: Bool, limits: NetworkLimits? = nil, bandwidth: Bandwidth? = nil) -> [RankedStream] {
         var preferences = preferences
         if let limits { preferences.maxResolution = min(preferences.maxResolution, limits.maxResolution) }
         var ranked: [RankedStream] = []
@@ -169,15 +169,27 @@ public enum StreamRanking {
                 let rank = groupIndex * 1000 + index
                 ranked.append(RankedStream(stream: stream, addon: group.addon, traits: traits,
                                            score: score(traits, isTorrent: isTorrent, preferences: preferences, rank: rank,
-                                                        constrained: limits != nil),
+                                                        constrained: limits != nil, bandwidth: bandwidth),
                                            addonRank: rank))
             }
         }
         return ranked.sorted { $0.score != $1.score ? $0.score > $1.score : $0.addonRank < $1.addonRank }
     }
 
+    /// Re-ranks sources already ranked, once the speed and the runtime are known (the runtime comes
+    /// from the title's details, looked up alongside the sources): every source the connection can't
+    /// carry drops by the same step as in `score`, so ready-to-play still outranks fitting-but-uncached.
+    public static func adjust(_ ranked: [RankedStream], for bandwidth: Bandwidth) -> [RankedStream] {
+        ranked.map { item in
+            var item = item
+            if !bandwidth.fits(item.traits) { item.score -= 1800 }
+            return item
+        }
+        .sorted { $0.score != $1.score ? $0.score > $1.score : $0.addonRank < $1.addonRank }
+    }
+
     static func score(_ t: StreamTraits, isTorrent: Bool, preferences p: StreamPreferences, rank: Int,
-                      constrained: Bool = false) -> Double {
+                      constrained: Bool = false, bandwidth: Bandwidth? = nil) -> Double {
         var s = 0.0
         // On cellular, a source that starts at once matters even more, and a torrent (peers, then the
         // whole swarm's overhead) or an uncached debrid file is the last resort.
@@ -213,6 +225,9 @@ public enum StreamRanking {
             let weight = min(log2(Double(size) / Double(1 << 20)), 18)
             s += constrained ? -weight * 30 : weight * 8
         }
+        // Smooth beats sharp: a file whose bitrate the connection to the sources can't sustain (as measured
+        // while playing) ranks below every one that fits, a 4K remux below a 4K WEB-DL or a 1080p.
+        if let bandwidth, !bandwidth.fits(t) { s -= 1800 }
         // Gentle preference for the add-on's own order.
         s -= Double(rank % 1000) * 0.5
         return s

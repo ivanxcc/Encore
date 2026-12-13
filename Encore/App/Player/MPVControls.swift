@@ -172,6 +172,11 @@ struct MPVControls: View {
                     Label(engine.info.audioLine, systemImage: "speaker.wave.3")
                         .font(PlayerType.info).foregroundStyle(Theme.Colors.tertiary)
                 }
+                if !engine.info.networkLine.isEmpty {
+                    Label(engine.info.networkLine, systemImage: "network")
+                        .font(PlayerType.info).foregroundStyle(Theme.Colors.tertiary)
+                        .contentTransition(.numericText())
+                }
             }
             Spacer()
             trackMenus

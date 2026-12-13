@@ -39,11 +39,14 @@ enum PlayerAction: Equatable {
     case skip(SkipSegment)
     /// `countdown` is set while Up Next is about to start on its own.
     case nextEpisode(countdown: Int?)
+    /// The connection can't keep up with this source: switch to one it can (its resolution, e.g. "4K").
+    case smootherSource(String)
 
     var title: String {
         switch self {
         case let .skip(segment): segment.kind.actionTitle
         case let .nextEpisode(countdown): countdown.map { "Next Episode in \($0)" } ?? "Next Episode"
+        case let .smootherSource(resolution): "Play Smoother (\(resolution))"
         }
     }
 
@@ -51,6 +54,7 @@ enum PlayerAction: Equatable {
         switch self {
         case .skip: "forward.fill"
         case .nextEpisode: "forward.end.fill"
+        case .smootherSource: "speedometer"
         }
     }
 }

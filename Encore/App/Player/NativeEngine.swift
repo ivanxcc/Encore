@@ -52,6 +52,9 @@ final class NativeEngine: PlayerEngine {
         started = false
         let options: [String: Any]? = source.headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": source.headers]
         let item = AVPlayerItem(asset: AVURLAsset(url: source.url, options: options))
+        // A long buffer ahead (the system decides how far by default, which is short for a high-bitrate
+        // file over a single connection): peaks and slow moments at the host are ridden out.
+        item.preferredForwardBufferDuration = 90
         #if os(iOS) || os(tvOS)
         let title = AVMutableMetadataItem()
         title.identifier = .commonIdentifierTitle
