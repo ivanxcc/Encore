@@ -115,13 +115,40 @@ cleanup_first_attempt() {
   fi
 }
 
+# Downloads the relay to $DIR/encore-relay, checked against the release's SHA-256 list. The one in
+# place is replaced only by a download that matches.
+download_relay() {
+  local base="https://github.com/$REPO/releases/download/relay-latest" file="encore-relay-linux-$ARCH" want got
+  echo "==> Downloading the relay"
+  # Again after a moment if they don't match: a release being published just now has files of two builds.
+  for attempt in 1 2 3; do
+    if curl -fsSL -o "$DIR/encore-relay.new" "$base/$file" && curl -fsSL -o "$DIR/SHA256SUMS" "$base/SHA256SUMS"; then
+      want="$(awk -v f="$file" '$2 == f { print $1 }' "$DIR/SHA256SUMS")"
+      got="$(sha256sum "$DIR/encore-relay.new" | cut -d' ' -f1)"
+      if [ -n "$want" ] && [ "$want" = "$got" ]; then
+        chmod 755 "$DIR/encore-relay.new"
+        mv -f "$DIR/encore-relay.new" "$DIR/encore-relay"
+        rm -f "$DIR/SHA256SUMS"
+        return 0
+      fi
+    fi
+    if [ "$attempt" -lt 3 ]; then sleep "${RETRY_DELAY:-10}"; fi
+  done
+  rm -f "$DIR/encore-relay.new" "$DIR/SHA256SUMS"
+  echo "!! The relay couldn't be downloaded, or doesn't match its checksum. Nothing was changed; try again in a few minutes."
+  exit 1
+}
+
 install_container() {
   local mode="$1"
   echo "==> Installing the relay as a Docker container ($([ "$mode" = pangolin ] && echo "on Pangolin's network" || echo "on 127.0.0.1:8089"))"
+  download_relay
+  # Only the relay goes into the image, never the settings and data beside it.
+  printf '*\n!encore-relay\n' > "$DIR/.dockerignore"
   cat > "$DIR/Dockerfile" <<EOF
 FROM alpine:3.20
 RUN apk add --no-cache ffmpeg ca-certificates
-ADD https://github.com/$REPO/releases/download/relay-latest/encore-relay-linux-$ARCH /usr/local/bin/encore-relay
+COPY encore-relay /usr/local/bin/encore-relay
 RUN chmod 755 /usr/local/bin/encore-relay && adduser -D -H relay
 USER relay
 ENV RELAY_ADDR=0.0.0.0:8089 RELAY_CACHE=/cache RELAY_DATA=/data
@@ -180,8 +207,7 @@ install_caddy() {
   fi
 
   echo "==> Installing the relay"
-  curl -fsSL -o "$DIR/encore-relay" "https://github.com/$REPO/releases/download/relay-latest/encore-relay-linux-$ARCH"
-  chmod 755 "$DIR/encore-relay"
+  download_relay
   id encore-relay >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin encore-relay
   cat > /etc/systemd/system/encore-relay.service <<EOF
 [Unit]

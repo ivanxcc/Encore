@@ -6,9 +6,9 @@ name: Encore Relay
 on:
   push:
     branches: [beta]
-    paths: ["Encore/Relay/**", "Encore/Web/**", ".github/workflows/encore-relay.yml"]
+    paths: ["Encore/Relay/**", "Encore/Web/**", ".github/workflows/encore-relay.yml", ".github/scripts/update-channel.sh"]
   pull_request:
-    paths: ["Encore/Relay/**", "Encore/Web/**", ".github/workflows/encore-relay.yml"]
+    paths: ["Encore/Relay/**", "Encore/Web/**", ".github/workflows/encore-relay.yml", ".github/scripts/update-channel.sh"]
   workflow_dispatch:
 
 permissions:
@@ -53,6 +53,7 @@ jobs:
           for arch in amd64 arm64; do
             CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w" -o dist/encore-relay-linux-$arch ./cmd/encore-relay
           done
+          (cd dist && sha256sum encore-relay-linux-* > SHA256SUMS)   # the installer checks its download against this
           cp deploy/install.sh dist/
           ls -la dist
       - name: Publish relay-latest
@@ -61,8 +62,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          gh release delete relay-latest -R "$REPO" --cleanup-tag --yes 2>/dev/null || true
-          gh release create relay-latest -R "$REPO" --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "Encore Relay (latest build)" \
-            --notes "The relay that prepares video for Encore Web. Install or update on a server: \`curl -fsSL https://github.com/${REPO}/releases/download/relay-latest/install.sh | sudo bash\`" \
-            Encore/Relay/dist/*
+          .github/scripts/update-channel.sh relay-latest "$GITHUB_SHA" "Encore Relay (latest build)" \
+            "The relay that prepares video for Encore Web. Install or update on a server: \`curl -fsSL https://github.com/${REPO}/releases/download/relay-latest/install.sh | sudo bash\`" \
+            Encore/Relay/dist/encore-relay-linux-* Encore/Relay/dist/SHA256SUMS Encore/Relay/dist/install.sh
