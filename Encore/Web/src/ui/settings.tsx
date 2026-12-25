@@ -1,6 +1,6 @@
 // Settings: who's watching, how things play, this server, the account. (Managing the server is on
 // the Admin page, for its owner.)
-import { auth, go, prefs, profileId, relayToken, setPref, type Prefs } from "../lib/core";
+import { auth, go, prefs, profileId, relayToken, setPref, type Prefs, cloudRefusal } from "../lib/core";
 import { profile, profiles } from "../lib/library";
 import { Avatar } from "./shared";
 import { LANGUAGES } from "../lib/lang";
@@ -76,11 +76,12 @@ export function SettingsPage() {
         <Row title={location.host} detail={relayToken.value ? `Connected${relayToken.value.admin ? " · you manage this server" : ""}` : "Not connected yet"} />
         {relayToken.value?.admin
           ? <Row title="Admin" detail="Who's watching, the people who use this server, invitations, and add-ons for new people."><button class="pill secondary small" onClick={() => go("/admin")}>Open</button></Row>
-          : <Row title="Privacy" detail="The owner of this server can see what's played on it, on which profile and device, and how well it played. It stays on this server." />}
+          : <Row title="Privacy" detail="The owner of this server can see what's played on it, on which profile and device, and how well it played. The apps report the same through Encore Cloud." />}
       </section>
 
       <h2 class="group-title">Account</h2>
       <section class="group">
+        {cloudRefusal.value && <Row title="Sync Is Off" detail={cloudRefusal.value} />}
         <Row title="Stremio Account" detail={auth.value?.email}>
           <button class="pill secondary small danger" onClick={() => { auth.value = null; }}><Exit />Sign Out</button>
         </Row>

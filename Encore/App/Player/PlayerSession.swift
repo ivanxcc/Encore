@@ -77,6 +77,8 @@ final class PlayerSession: ObservableObject {
     private var runtimeHint: TimeInterval?
     /// Playing a downloaded file: its speed is the disk's, not the connection's.
     private var playingLocal = false
+    /// What the owner of the Encore Cloud is told about this play (nil until sources are looked for).
+    private var tracker: PlayTracker?
 
     init(request: PlaybackRequest) {
         meta = request.meta
@@ -113,6 +115,7 @@ final class PlayerSession: ObservableObject {
     func close() {
         guard !closed else { return }
         recordProgress(force: true)
+        endReport()
         if !playingLocal, let measured = mpv?.measuredBitsPerSecond { StreamSpeed.record(measured) }
         stallCheck?.cancel()
         closed = true
@@ -136,6 +139,7 @@ final class PlayerSession: ObservableObject {
     private func resolveAndPlay() async {
         guard let app, !closed else { return }
         phase = .finding
+        beginReport()
         // Downloaded: straight from disk, no add-ons, no network (the next episode too, if it's downloaded).
         playingLocal = downloadedFile != nil
         if let file = downloadedFile {
@@ -174,6 +178,7 @@ final class PlayerSession: ObservableObject {
                             streamingServer: app.settings.streamingServer, title: title).attempts
         attemptIndex = 0
         guard !plan.isEmpty else {
+            endReport(problem: candidates.isEmpty ? "No sources were found" : "Only torrents were found, with no streaming server")
             phase = .failed(candidates.isEmpty
                             ? "No sources were found. Check your add-ons in Settings."
                             : "These sources need a streaming server for torrents. Add one in Settings.")
@@ -185,6 +190,7 @@ final class PlayerSession: ObservableObject {
     private func runAttempt() {
         guard !closed else { return }
         guard attemptIndex < plan.count else {
+            endReport(problem: explicit != nil ? "The chosen source didn't play" : "None of the best sources played")
             phase = .failed(explicit != nil
                             ? "This source didn't play. Choose another one from Sources."
                             : "Couldn't start playback from the best sources. Try picking one from Sources.")
@@ -234,6 +240,7 @@ final class PlayerSession: ObservableObject {
 
     private func advance() {
         watchdog?.cancel()
+        tracker?.sourceFailed()
         // Resume from wherever the failed attempt got to, so a mid-play failover does not restart the episode.
         if position > 5 { resumeAt = position }
         attemptIndex += 1
@@ -247,6 +254,7 @@ final class PlayerSession: ObservableObject {
         case .started:
             watchdog?.cancel()
             withAnimation(Theme.Motion.content) { phase = .playing }
+            reportStarted(attempt)
             loadSkipSegments()
             // The system player publishes Now Playing itself; libmpv needs us to.
             if engineKind == .mpv, let mpv { NowPlayingController.shared.begin(session: self, engine: mpv) }
@@ -260,6 +268,7 @@ final class PlayerSession: ObservableObject {
                 if segmentsDuration == 0 || duration > segmentsDuration * 1.25 + 60 { loadSkipSegments() }
             }
             recordProgress(force: false)
+            if phase == .playing, let due = tracker?.progressed(to: position, at: Date()) { app?.report(due) }
             if engineKind == .mpv, let mpv {
                 NowPlayingController.shared.update(position: position, duration: self.duration, paused: mpv.isPaused)
             }
@@ -277,6 +286,7 @@ final class PlayerSession: ObservableObject {
             noteBuffering(buffering)
         case .ended:
             recordProgress(force: true, finished: true)
+            endReport()
             // After "Watch Credits" (or with nothing after this), the end of the episode closes the player
             // and returns to the page it was opened from; otherwise Up Next carries on.
             if nextEpisode != nil, !upNextDeclined { playNext() } else { onFinished?() }
@@ -316,8 +326,9 @@ final class PlayerSession: ObservableObject {
         let metaID = meta.id, season = video?.season, episode = video?.episode, length = duration
         let videoID = video?.id
         let proxy = app?.cloud?.base
+        let headers = app?.cloud?.headers(authKey: app?.signedInKey()) ?? [:]
         segmentsTask = Task { [weak self] in
-            var found = await SkipSegmentService(proxy: proxy).segments(metaID: metaID, season: season, episode: episode, duration: length)
+            var found = await SkipSegmentService(proxy: proxy, proxyHeaders: headers).segments(metaID: metaID, season: season, episode: episode, duration: length)
             if found.isEmpty, let chapters = self?.mpv?.chapters(), !chapters.isEmpty {
                 found = SkipSegmentService.fromChapters(chapters, duration: length)
             }
@@ -380,6 +391,7 @@ final class PlayerSession: ObservableObject {
         if buffering {
             if let seek = mpv.lastSeekAt, Date().timeIntervalSince(seek) < 4 { return }
             stallStarted = Date()
+            tracker?.stalled()
             stallCheck?.cancel()
             stallCheck = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(8))
@@ -434,6 +446,28 @@ final class PlayerSession: ObservableObject {
         attemptIndex = 0
         resetStalls()
         runAttempt()
+    }
+
+    // MARK: Telling the owner how it plays
+
+    private func beginReport() {
+        endReport()
+        tracker = PlayTracker(PlayReport(title: meta.name,
+                                         episode: video.map { [$0.episodeLabel, $0.title == meta.name ? nil : $0.title].compactMap { $0 }.joined(separator: " · ") },
+                                         type: meta.type, metaId: meta.id, profile: app?.activeProfile?.name),
+                              requestedAt: Date())
+    }
+
+    private func reportStarted(_ attempt: PlaybackPlan.Attempt) {
+        let source = playingLocal || attempt.candidate >= planCandidates.count ? nil : planCandidates[attempt.candidate]
+        guard let report = tracker?.started(quality: source?.traits.resolution.label, source: source?.addon.manifest.name,
+                                            mode: playingLocal ? "downloaded" : "direct", at: Date()) else { return }
+        app?.report(report)
+    }
+
+    private func endReport(problem: String? = nil) {
+        if let report = tracker?.ended(problem: problem) { app?.report(report) }
+        tracker = nil
     }
 
     // MARK: Progress
@@ -492,6 +526,7 @@ final class PlayerSession: ObservableObject {
     func playNext() {
         guard !closed, let next = nextEpisode else { return }
         recordProgress(force: true, finished: true)
+        endReport()
         if !playingLocal, let measured = mpv?.measuredBitsPerSecond { StreamSpeed.record(measured) }
         smootherOfferedAt = nil
         countdownTask?.cancel()

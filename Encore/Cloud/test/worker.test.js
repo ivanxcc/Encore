@@ -7,10 +7,12 @@ import worker, { handle, normalizeCode } from "../src/index.js";
 
 function fakeD1() {
   const db = new DatabaseSync(":memory:");
-  for (const file of ["0001_init.sql", "0002_directory.sql"]) {
+  for (const file of ["0001_init.sql", "0002_directory.sql", "0003_members.sql"]) {
     db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), "utf8"));
   }
   return {
+    raw: db,
+    async batch(statements) { const out = []; for (const s of statements) out.push(await s.run()); return out; },
     prepare(sql) {
       let params = [];
       const statement = {
@@ -38,8 +40,8 @@ function makeWorld() {
       return new Response(JSON.stringify(user ? { result: user } : { error: { message: "Session not found" } }));
     },
   };
-  world.call = async (method, path, { key, body } = {}) => {
-    const headers = { "content-type": "application/json" };
+  world.call = async (method, path, { key, body, headers: more } = {}) => {
+    const headers = { "content-type": "application/json", ...more };
     if (key) headers.authorization = `Stremio ${key}`;
     const response = await handle(new Request("https://cloud.test" + path, { method, headers, body: body && JSON.stringify(body) }), env, world.deps);
     return { status: response.status, body: await response.json() };

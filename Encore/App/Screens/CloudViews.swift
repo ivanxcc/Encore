@@ -58,7 +58,7 @@ struct CloudSection: View {
             } header: {
                 Text("Encore Cloud")
             } footer: {
-                Text("Profiles, their watch history and My List, and playback settings sync to every device signed in to this household's Stremio account.")
+                Text("Profiles, their watch history and My List, and playback settings sync to every device signed in to this household's Stremio account. The owner of this Encore Cloud can see what's played in the apps, on which profile and device, and how well it played.")
             }
         }
     }
@@ -68,6 +68,7 @@ struct CloudSection: View {
         case .off: Text("Off")
         case .syncing: ProgressView()
         case let .synced(date): Text("Up to date · \(date.formatted(date: .omitted, time: .shortened))")
+        case let .notApproved(message): Text(message).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
         case let .failed(message): Text(message).foregroundStyle(.orange).multilineTextAlignment(.trailing)
         }
     }

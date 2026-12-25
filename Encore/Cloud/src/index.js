@@ -19,12 +19,20 @@
 //   GET    /v1/title?imdb=…&type=…            -> cast, original artwork (TMDB; see tmdb.js)
 //   GET    /v1/trending                       -> this week's trending titles (TMDB)
 //   GET    /v1/season?tmdb=…&season=N         -> each episode's runtime in minutes (TMDB)
+//   GET    /v1/me                             -> { status, owner }   (approved | pending | removed; see members.js)
+//   POST   /v1/voucher     { voucher }        -> { status }          (let in by the owner's Encore Web)
+//   POST   /v1/report      { play }           -> { ok }              (an app's play, for the owner; see activity.js)
+//   GET    /v1/admin/overview, /people, /people/{email};  PATCH /v1/admin/people/{email} { status?, name? };
+//   PUT    /v1/admin/relay { host, publicKey } (the owner only)
 
 import { tmdbRoute } from "./tmdb.js";
 import { skipRoute } from "./skip.js";
+import { approvalOn, clientOf, fromKnownHome, memberFor, redeemVoucher, refusal, touch, trustRelay } from "./members.js";
+import { adminOverview, adminPeople, adminPerson, changePerson, saveReport } from "./activity.js";
 
 const STREMIO_API = "https://api.strem.io/api/";
 const SESSION_TTL = 6 * 60 * 60;         // seconds a verified Stremio session is trusted without re-checking
+const OUTAGE_TTL = 7 * 24 * 60 * 60;     // and for how much longer while Stremio itself doesn't answer
 const CODE_TTL = 15 * 60;                // seconds a share or pairing code stays valid
 const MAX_DOC_BYTES = 1_500_000;          // D1 rows top out around 2 MB
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no 0/O or 1/I
@@ -45,8 +53,9 @@ export default {
 /** Browsers (Encore Web) may call every route: requests carry a Stremio key, never cookies. */
 const CORS = {
   "access-control-allow-origin": "*",
-  "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
+  "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
   "access-control-allow-headers": "authorization, content-type, if-match",
+  "access-control-max-age": "86400",
   "access-control-max-age": "86400",
 };
 
@@ -70,18 +79,20 @@ async function route(request, env, deps) {
     switch (route) {
       case "GET /":
       case "GET /v1/health":
-        return json({ ok: true, service: "encore-cloud" });
+        return json({ ok: true, service: "encore-cloud", tmdb: !!env.TMDB_API_KEY, approvedOnly: approvalOn(env) });
       case "POST /v1/pair/start":
         return pairStart(env, deps);
       case "GET /v1/pair/poll":
         return pairPoll(env, deps, url.searchParams.get("token"));
       case "GET /v1/skip": {
+        if (!(await mayBrowse(request, env, deps))) return json({ error: "For approved accounts only" }, 401);
         const result = await skipRoute(url, deps);
         return json(result.body, result.status, result.status === 200 ? 3600 : 0);
       }
       case "GET /v1/title":
       case "GET /v1/season":
       case "GET /v1/trending": {
+        if (!(await mayBrowse(request, env, deps))) return json({ error: "For approved accounts only" }, 401);
         const result = await tmdbRoute(route, url, env, deps);
         if (!result) return json({ error: "TMDB is not set up" }, 404);
         return json(result.body, result.status, result.status === 200 ? 3600 : 0);
@@ -89,20 +100,73 @@ async function route(request, env, deps) {
     }
     const user = await authenticate(request, env, deps);
     if (!user) return json({ error: "Sign in to Stremio again." }, 401);
+    const now = deps.now();
+    let member = await memberFor(env, user, now);
+    switch (route) {   // for anyone signed in, approved or not
+      case "GET /v1/me": return json({ status: member.status, owner: member.owner });
+      case "DELETE /v1/household": return deleteHousehold(env, user, member);
+      case "POST /v1/voucher": {
+        member = await redeemVoucher(env, member, ((await readJSON(request)) || {}).voucher, now);
+        return json({ status: member.status });
+      }
+    }
+    if (["approved", "pending"].includes(member.status)) switch (route) {   // these keep someone waiting from being stuck
+      case "POST /v1/share/redeem": return shareRedeem(request, env, deps);
+      case "POST /v1/pair/approve": return pairApprove(request, env, deps, user);
+    }
+    const refused = refusal(member);
+    if (refused) return json(refused, 403);
+    await touch(request, env, member, now);
+    if (url.pathname.startsWith("/v1/admin/")) return member.owner ? admin(request, route, url, env, now) : json({ error: "Only the owner of this Encore Cloud can do this.", owner: false, approvalOn: approvalOn(env) }, 403);
     switch (route) {
+      case "POST /v1/report": {
+        const saved = await saveReport(env, member, (clientOf(request) || {}).device || null, await readJSON(request), now);
+        return saved ? json({ ok: true }) : json({ error: "Expected { play: { id, title, … } }" }, 400);
+      }
       case "GET /v1/household": return getDocument(env, user, HOUSEHOLDS);
       case "PUT /v1/household": return putDocument(request, env, deps, user, HOUSEHOLDS);
       case "GET /v1/directory": return getDocument(env, user, DIRECTORIES);
       case "PUT /v1/directory": return putDocument(request, env, deps, user, DIRECTORIES);
-      case "DELETE /v1/household": return deleteHousehold(env, user);
       case "POST /v1/share": return shareCreate(request, env, deps, user);
-      case "POST /v1/share/redeem": return shareRedeem(request, env, deps);
-      case "POST /v1/pair/approve": return pairApprove(request, env, deps, user);
       default: return json({ error: "Not found" }, 404);
     }
   } catch (error) {
     return json({ error: "Server error", detail: String(error && error.message || error) }, 500);
   }
+}
+
+async function admin(request, route, url, env, now) {
+  const person = url.pathname.match(/^\/v1\/admin\/people\/([^/]+)$/);
+  if (person) {
+    const email = decodeURIComponent(person[1]).trim().toLowerCase();
+    if (request.method === "PATCH") {
+      const result = await changePerson(env, email, (await readJSON(request)) || {}, now);
+      return json(result.body, result.status);
+    }
+    const found = request.method === "GET" && await adminPerson(env, email, now);
+    return found ? json(found) : json({ error: "No one by that address." }, 404);
+  }
+  switch (route) {
+    case "GET /v1/admin/overview": return json(await adminOverview(env, now));
+    case "GET /v1/admin/people": return json({ people: await adminPeople(env, now) });
+    case "PUT /v1/admin/relay": {
+      const relay = (await readJSON(request)) || {};
+      return (await trustRelay(env, relay.host, relay.publicKey)) ? json({ ok: true }) : json({ error: "Expected { host, publicKey }" }, 400);
+    }
+    default: return json({ error: "Not found" }, 404);
+  }
+}
+
+/** Artwork, cast, and skip markers: for approved accounts, and for app versions that don't say who is
+ * asking, on a network an approved account uses. */
+async function mayBrowse(request, env, deps) {
+  if (!approvalOn(env)) return true;
+  const user = await authenticate(request, env, deps).catch(() => null);
+  if (user) {
+    const member = await memberFor(env, user, deps.now());
+    if (member.status === "approved") { await touch(request, env, member, deps.now()); return true; }
+  }
+  return fromKnownHome(request, env, deps.now());
 }
 
 // MARK: Auth
@@ -113,14 +177,19 @@ async function authenticate(request, env, deps) {
   if (!match) return null;
   const authKey = match[1].trim();
   const tokenHash = await sha256(authKey);
-  const cached = await env.DB.prepare("SELECT user_id, email FROM sessions WHERE token_hash = ? AND expires_at > ?")
-    .bind(tokenHash, deps.now()).first();
-  if (cached) return { id: cached.user_id, email: cached.email, authKey };
+  const cached = await env.DB.prepare("SELECT user_id, email, expires_at FROM sessions WHERE token_hash = ?").bind(tokenHash).first();
+  const known = cached && { id: cached.user_id, email: cached.email, authKey };
+  if (known && cached.expires_at > deps.now()) return known;
   const response = await deps.fetchStremio(STREMIO_API + "getUser", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ type: "GetUser", authKey }),
-  });
+  }).catch(() => null);
+  if (!response || response.status >= 500 || response.status === 429) {
+    // Stremio is down, not saying no: someone it confirmed lately stays signed in.
+    if (known && cached.expires_at + OUTAGE_TTL > deps.now()) return known;
+    throw new Error("Stremio didn't answer");
+  }
   if (!response.ok) return null;
   const body = await response.json().catch(() => null);
   const user = body && body.result;
@@ -179,7 +248,8 @@ async function putDocument(request, env, deps, user, kind) {
   return json({ version: next });
 }
 
-async function deleteHousehold(env, user) {
+async function deleteHousehold(env, user, member) {
+  for (const table of ["plays", "play_totals", "devices"]) await env.DB.prepare(`DELETE FROM ${table} WHERE member_id = ?`).bind(member.id).run();
   await env.DB.prepare("DELETE FROM households WHERE owner_id = ?").bind(user.id).run();
   await env.DB.prepare("DELETE FROM directories WHERE owner_id = ?").bind(user.id).run();
   await env.DB.prepare("DELETE FROM codes WHERE user_id = ?").bind(user.id).run();

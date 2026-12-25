@@ -33,8 +33,9 @@ final class HomeModel: ObservableObject {
         inProgress = app.continueWatching().map { $0.item.preview }
         seed = FeaturedPicker.dailySeed(profile: app.activeProfile?.id)
         if let cloud = app.cloud {
+            let key = app.signedInKey()
             tasks.append(Task { [weak self] in
-                let titles = await cloud.trending()
+                let titles = await cloud.trending(authKey: key)
                 guard !Task.isCancelled, let self else { return }
                 self.trending = titles.map(\.preview)
                 self.pickFeaturedIfNeeded()

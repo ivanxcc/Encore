@@ -1,5 +1,5 @@
 // Everything the app talks to: the Stremio account, its add-ons, Encore Cloud, and the relay.
-import { auth, config, pendingInvite, relayToken, imdbOf } from "./core";
+import { auth, cloudRefusal, config, pendingInvite, relayToken, imdbOf } from "./core";
 
 // MARK: Types (the Stremio add-on protocol, as much of it as Encore uses)
 
@@ -219,7 +219,7 @@ export const art = {
 // MARK: Encore Cloud
 
 const cloud = () => config.value.cloud;
-const stremioAuth = () => ({ authorization: "Stremio " + (auth.value?.key || "") });
+const stremioAuth = (): Record<string, string> => (auth.value ? { authorization: "Stremio " + auth.value.key } : {});
 const cloudCache = new Map<string, Promise<unknown>>();
 
 function cached<T>(key: string, load: () => Promise<T>): Promise<T> {
@@ -245,18 +245,31 @@ export const encore = {
   pairPage: (code: string) => `${cloud()}/pair/${code.replace(/[^A-Za-z0-9]/g, "")}`,
   async household(): Promise<{ version: number; doc: Household } | null> {
     if (!cloud() || !auth.value) return null;
-    try { return await json(cloud() + "/v1/household", { headers: stremioAuth() }); } catch { return null; }
+    const read = () => json<{ version: number; doc: Household }>(cloud() + "/v1/household", { headers: stremioAuth() });
+    try {
+      const found = await read().catch(async (e: { status?: number }) => {
+        // Not approved for Encore Cloud yet: this server let them in, so it vouches for them.
+        if (e.status !== 403 || !(await vouch())) throw e;
+        return read();
+      });
+      cloudRefusal.value = "";
+      return found;
+    } catch (e) {
+      const { status, body } = e as { status?: number; body?: { error?: string } };
+      cloudRefusal.value = status === 403 ? body?.error || "The owner of this Encore Cloud hasn't approved this account." : "";
+      return null;
+    }
   },
   putHousehold: (doc: Household, baseVersion: number) =>
     json<{ version: number }>(cloud() + "/v1/household", { method: "PUT", headers: { ...stremioAuth(), "content-type": "application/json" }, body: JSON.stringify({ baseVersion, doc }) }),
   extras(id: string, type: string): Promise<Extras | null> {
     const tt = imdbOf(id);
     if (!cloud() || !tt) return Promise.resolve(null);
-    return cached(`title|${tt}|${type}`, () => json<Extras>(`${cloud()}/v1/title?imdb=${tt}&type=${type}`).catch(() => null));
+    return cached(`title|${tt}|${type}`, () => json<Extras>(`${cloud()}/v1/title?imdb=${tt}&type=${type}`, { headers: stremioAuth() }).catch(() => null));
   },
-  trending: (): Promise<Trending[]> => !cloud() ? Promise.resolve([]) : cached("trending", () => json<{ items: Trending[] }>(cloud() + "/v1/trending").then((r) => r.items || []).catch(() => [])),
+  trending: (): Promise<Trending[]> => !cloud() ? Promise.resolve([]) : cached("trending", () => json<{ items: Trending[] }>(cloud() + "/v1/trending", { headers: stremioAuth() }).then((r) => r.items || []).catch(() => [])),
   runtimes(tmdbId: number, season: number): Promise<Record<number, number>> {
-    return cached(`season|${tmdbId}|${season}`, () => json<{ episodes: { episode: number; runtime: number }[] }>(`${cloud()}/v1/season?tmdb=${tmdbId}&season=${season}`)
+    return cached(`season|${tmdbId}|${season}`, () => json<{ episodes: { episode: number; runtime: number }[] }>(`${cloud()}/v1/season?tmdb=${tmdbId}&season=${season}`, { headers: stremioAuth() })
       .then((r) => Object.fromEntries(r.episodes.map((e) => [e.episode, e.runtime * 60]))).catch(() => ({})));
   },
   /** Intro, recap, and credits markers, in seconds. */
@@ -267,7 +280,7 @@ export const encore = {
     if (season != null) q.set("season", String(season));
     if (episode != null) q.set("episode", String(episode));
     try {
-      const body = await json<Record<string, { start_ms: number | null; end_ms: number | null }[] | null>>(`${cloud()}/v1/skip?${q}`);
+      const body = await json<Record<string, { start_ms: number | null; end_ms: number | null }[] | null>>(`${cloud()}/v1/skip?${q}`, { headers: stremioAuth() });
       const out: { kind: "intro" | "recap" | "credits"; start: number; end: number }[] = [];
       for (const kind of ["intro", "recap", "credits"] as const) {
         for (const s of body[kind] || []) {
@@ -278,6 +291,41 @@ export const encore = {
       }
       return out;
     } catch { return []; }
+  },
+};
+
+/** Hands Encore Cloud this server's word that the account was let in here. True once it's approved. */
+async function vouch(): Promise<boolean> {
+  try {
+    const { voucher } = await relayCall<{ voucher: string }>("/v1/voucher", { method: "POST" });
+    const { status } = await json<{ status: string }>(cloud() + "/v1/voucher", { method: "POST", headers: { ...stremioAuth(), "content-type": "application/json" }, body: JSON.stringify({ voucher }) });
+    if (status === "approved") cloudCache.clear();   // artwork asked for before this was refused
+    return status === "approved";
+  } catch { return false; }
+}
+
+// MARK: Encore Cloud, for its owner
+
+export interface AppPerson { email: string; name?: string; status: "approved" | "pending" | "paused" | "removed"; source?: string; owner: boolean; since?: number; lastSeen?: number; watching: number; devices?: string }
+export interface AppPersonPage extends Omit<AppPerson, "devices" | "watching"> {
+  profiles: PersonPage["profiles"]; devices: { device: string; version?: string; seen: number }[]; plays: Play[]; summary: PersonPage["summary"]; months: PersonPage["months"];
+}
+export interface AppOverview { approvalOn: boolean; waiting: number; live: Play[]; problems: Overview["problems"] }
+
+const cloudCall = <T>(path: string, method = "GET", body?: object) =>
+  json<T>(cloud() + path, { method, headers: { ...stremioAuth(), ...(body ? { "content-type": "application/json" } : {}) }, body: body && JSON.stringify(body) });
+const personPath = (email: string) => `/v1/admin/people/${encodeURIComponent(email)}`;
+
+export const cloudAdmin = {
+  available: () => !!cloud(),
+  overview: () => cloudCall<AppOverview>("/v1/admin/overview"),
+  people: () => cloudCall<{ people: AppPerson[] }>("/v1/admin/people").then((b) => b.people),
+  person: (email: string) => cloudCall<AppPersonPage>(personPath(email)),
+  change: (email: string, change: { status?: "approved" | "paused" | "removed"; name?: string }) => cloudCall(personPath(email), "PATCH", change),
+  /** Tells Encore Cloud to take this server's word for the people it lets in. */
+  async trustThisServer() {
+    const { publicKey } = await relayCall<{ publicKey: string }>("/v1/voucher/key");
+    await cloudCall("/v1/admin/relay", "PUT", { host: location.host, publicKey });
   },
 };
 

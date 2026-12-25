@@ -85,6 +85,9 @@ After that the code links no one new (`RELAY_CODE_SIGNUP=on` in `relay.env` reop
 invitation. Invited people watch, up to 2 streams at once by default, without converting; the owner can
 change both, or pause them.
 
+**The apps.** `POST /v1/voucher` gives someone who was let in a signed note that Encore Cloud accepts as
+approval for the apps (`GET /v1/voucher/key`: the public key, owners only). See Encore/README.md.
+
 **Activity.** Players report their own plays (title, profile, device, time to the first frame, time
 watched, stalls, errors); the relay keeps them in `RELAY_DATA/activity` only, a file of events a month.
 After 90 days a play's detail is folded into monthly totals per person. Removing someone deletes their
