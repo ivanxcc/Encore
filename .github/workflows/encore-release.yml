@@ -64,6 +64,18 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "::notice::Encore ${version} (${build}) -> ${tag} [${channel}]"
 
+  # The same tests as on a pull request: work pushed straight to beta is tested here, and nothing is
+  # published unless they pass. They run beside the builds, so a release takes no longer.
+  test:
+    runs-on: ubuntu-24.04
+    container: swift:6.1-noble
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test EncoreKit
+        working-directory: Encore/Packages/EncoreKit
+        run: swift test
+
   build:
     needs: version
     runs-on: macos-15
@@ -163,7 +175,7 @@ jobs:
           path: Encore/out/*
 
   release:
-    needs: [version, build]
+    needs: [version, test, build]
     runs-on: ubuntu-24.04
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -207,11 +219,9 @@ jobs:
           gh release create "$TAG" dist/* -R "$REPO" --target "$GITHUB_SHA" \
             --title "Encore ${VERSION} beta (build ${BUILD})" --notes-file body.md --prerelease --latest=false
           # The rolling pre-release beta Mac apps (and the beta installer) read.
-          gh release delete beta-channel -R "$REPO" --cleanup-tag --yes 2>/dev/null || true
-          gh release create beta-channel -R "$REPO" --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "Encore beta channel" \
-            --notes "Always points at the newest beta build (currently ${TAG}). Beta builds of the Mac app check here for updates." \
-            dist/encore-update.json dist/install-mac.sh dist/altstore-source.json dist/icon.png
+          .github/scripts/update-channel.sh beta-channel "$GITHUB_SHA" "Encore beta channel" \
+            "Always points at the newest beta build (currently ${TAG}). Beta builds of the Mac app check here for updates." \
+            dist/icon.png dist/altstore-source.json dist/install-mac.sh dist/encore-update.json
           echo "::notice::Beta ${TAG} is published. Promote it: ${PROMOTE}"
 
   # Optional: an Approve button instead of running "Promote to Stable" by hand. Create an environment
