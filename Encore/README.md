@@ -73,5 +73,23 @@ with the newer copy if someone else wrote first. The client (`Sync/CloudSync.swi
 per library item, newest edit wins, with tombstones for deleted profiles, then retries. Share codes and
 TV pairing codes are one-time and expire after 15 minutes.
 
+**Who may use it** (`Cloud/src/members.js`). Each account is a member: approved, pending, paused, or removed.
+The owner is whoever the `OWNER_EMAILS` secret names, always. While it's unset everyone is approved, and
+stays approved once it's set; migration 0003 approves every account that already had data. A pending
+account can still accept a shared household and sign in a TV. The apps get a 403 with a sentence to show,
+and keep everything on the device. Artwork and skip markers are for approved accounts too; app versions
+that don't sign those requests get them on networks an approved account used in the last 30 days (kept as
+salted hashes). If Stremio doesn't answer, sessions it confirmed in the last week stay good.
+
+**Web and apps are one list.** An invitation to Encore Web covers the apps: the relay signs a ten-minute
+voucher (Ed25519, `Relay/cmd/encore-relay/voucher.go`), the web app hands it to `POST /v1/voucher`, and the
+owner's web app has told the cloud which key to trust. Admin matches people by Stremio email, and pausing
+or removing someone there does it on both sides.
+
+**Activity** (`Cloud/src/activity.js`). The apps report each play at the first frame, every minute, and at
+the end (`Sync/PlayReport.swift`): title, profile, device, quality, add-on name, time watched, stalls, and
+failed sources; never a source's address. Detail is kept 90 days, then monthly totals. Erasing the
+household or removing the person deletes it. A play that ends offline isn't reported.
+
 Tests: `cd Cloud && node --test` (Node 22, uses `node:sqlite` in place of D1) and
 `CloudSyncTests` in EncoreKit.

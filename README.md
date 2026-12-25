@@ -144,6 +144,8 @@ separate passwords. One-time setup, about five minutes:
    repository secret** and add:
    - `CLOUDFLARE_API_TOKEN`: the token from step 2
    - `CLOUDFLARE_ACCOUNT_ID`: the ID from step 1
+   - `ENCORE_OWNER_EMAIL`: the email of your Stremio account. You decide who else may use this cloud (see
+     below). Without it, any Stremio account can.
 4. **Deploy.** Go to **Actions › Encore Cloud › Run workflow**. It creates the database, deploys the
    Worker, and shows the Worker's address in the run summary, for example
    `https://encore-cloud.<your-subdomain>.workers.dev`.
@@ -159,6 +161,12 @@ separate passwords. One-time setup, about five minutes:
    pages then show the cast with photos, artwork comes in at original resolution (up to 4K), and the
    Home hero features what is trending this week. Without it, Encore uses Cinemeta's artwork and cast
    names.
+
+**Who can use it.** With `ENCORE_OWNER_EMAIL` set, only accounts you approve sync. Everyone who used the
+cloud before you set it stays approved, and so is everyone you invite to Encore Web. Anyone else who signs
+in to an app sees that they're waiting for you: the app works on their device meanwhile, and you approve or
+decline them in Encore Web › Admin. The apps also tell you there what's played, on which profile and device,
+and how well it played; Settings in the apps says so.
 
 Afterwards the Worker redeploys itself whenever `Encore/Cloud` changes. Without the variable, builds
 simply have no cloud features, and everything else works the same.
