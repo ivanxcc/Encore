@@ -315,7 +315,7 @@ function InvitesView() {
     <div class="admin-body">
       <section class="group">
         <form class="setting" onSubmit={create}>
-          <div class="words"><b>New Invitation</b><small>Works once, for one Stremio account, for 7 days. The name is how they'll show in People.</small></div>
+          <div class="words"><b>New Invitation</b><small>Lets one Stremio account join, within 7 days. After that the same link opens this server on their other devices, until you remove them. The name is how they'll show in People.</small></div>
           <input class="field name-field" placeholder="Their name (optional)" value={label} maxLength={60} onInput={(e) => setLabel((e.target as HTMLInputElement).value)} />
           <button class="pill primary small" disabled={busy}>{busy ? "Creating…" : "Create Link"}</button>
         </form>

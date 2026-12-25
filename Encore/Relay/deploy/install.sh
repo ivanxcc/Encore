@@ -274,7 +274,7 @@ reachable until you publish it. In the Pangolin dashboard:
   4. In the resource's Authentication tab, turn authentication off. The relay checks its own
      tokens, and the video player can't sign in to Pangolin.
 
-Then open  https://<that address>  in any browser, and sign in to Encore.
+Then open  https://<that address>  in any browser, enter the relay code below, and sign in to Encore.
 EOF
       ;;
     docker-local)
@@ -291,8 +291,9 @@ EOF
 
   Relay code   $code
 
-The first time you sign in to Encore on this address it asks for the relay code, once per Stremio
-account. After that, signing in is all any device needs. (The test page is still at /lab.)
+The server is private: a new device of yours needs this code (or a link) before it shows anything.
+The first account to sign in and enter the code owns the server. Let other people in from Admin >
+Invitations, with a link for each. Keep the code to yourself. (The test page is at /lab.)
 
 Status:     curl -fsSL https://github.com/$REPO/releases/download/relay-latest/install.sh | sudo bash -s status
 Update:     run the install command again
