@@ -1,8 +1,9 @@
 // Who's watching and what they've watched: profiles from Encore Cloud, the owner's library from the
 // Stremio account, other profiles' libraries from the household.
 import { signal, computed } from "@preact/signals";
-import { auth, profileId } from "./core";
-import { stremio, encore, type Household, type LibraryItem, type Meta, type Profile, type Video } from "./api";
+import { auth, profileId, relayToken } from "./core";
+import { owedApproval } from "./people";
+import { cloudAdmin, relayPeople, stremio, encore, type Household, type LibraryItem, type Meta, type Profile, type Video } from "./api";
 
 export const household = signal<{ version: number; doc: Household } | null>(null);
 /** The Stremio account's library (the owner profile's). */
@@ -45,8 +46,16 @@ export async function load() {
     try { localStorage.setItem("encore.household", JSON.stringify(home)); } catch {}
   }
   loaded.value = true;
+  if (relayToken.value?.admin && encore.available()) shareAccess().catch(() => {});
   // One profile and no PIN: straight in, as the apps do.
   if (!profile.value && profiles.value.length === 1 && !profiles.value[0].pinHash) profileId.value = profiles.value[0].id;
+}
+
+/** For the owner: everyone let in here may use the apps too, before they ever have to ask. */
+async function shareAccess() {
+  await cloudAdmin.trustThisServer();
+  const [web, apps] = await Promise.all([relayPeople(), cloudAdmin.people()]);
+  for (const p of owedApproval(web, apps)) await cloudAdmin.change(p.email, { status: "approved", ...(p.name ? { name: p.name } : {}) }).catch(() => {});
 }
 
 export const item = (id: string) => items.value.find((i) => i._id === id);

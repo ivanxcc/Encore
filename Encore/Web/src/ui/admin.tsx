@@ -3,7 +3,8 @@
 // for them; invitations; and the add-ons offered to people who join.
 import { useEffect, useState } from "preact/hooks";
 import { go, relayToken } from "../lib/core";
-import { admin, freshAddons, inviteLink, relayChange, relayInvite, relayPeople, relayRemove, type Addon, type InviteRecord, type Overview, type PersonPage, type Play, type RelayPerson } from "../lib/api";
+import { admin, cloudAdmin, freshAddons, inviteLink, relayChange, relayInvite, relayPeople, relayRemove, type Addon, type AppOverview, type AppPerson, type AppPersonPage, type InviteRecord, type Overview, type PersonPage, type Play, type RelayPerson } from "../lib/api";
+import { mergePage, mergePeople, where, type Person } from "../lib/people";
 import { QR } from "./gates";
 import { Check, Left } from "./icons";
 
@@ -25,7 +26,7 @@ const hours = (h: number) => (h < 1 ? `${Math.round(h * 60)} min` : `${h.toFixed
 const duration = (sec: number) => (sec < 60 ? `${Math.round(sec)} s` : sec < 3600 ? `${Math.round(sec / 60)} min` : `${Math.floor(sec / 3600)} hr ${Math.round((sec % 3600) / 60)} min`);
 const bytes = (n: number) => (n < 1e6 ? `${Math.round(n / 1e3)} KB` : n < 1e9 ? `${(n / 1e6).toFixed(0)} MB` : `${(n / 1e9).toFixed(n < 1e10 ? 1 : 0)} GB`);
 const seconds = (ms?: number) => (ms ? (ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`) : "–");
-const MODES: Record<string, string> = { direct: "From source", proxied: "Through server", remux: "Prepared", converted: "Converted" };
+const MODES: Record<string, string> = { direct: "From source", proxied: "Through server", remux: "Prepared", converted: "Converted", downloaded: "Downloaded" };
 const who = (p: { name?: string; email?: string; who?: string }) => p.name || p.email || p.who || "";
 
 function Toggle({ on, label, onChange }: { on: boolean; label: string; onChange: (v: boolean) => void }) {
@@ -34,6 +35,52 @@ function Toggle({ on, label, onChange }: { on: boolean; label: string; onChange:
 
 function Tile({ label, value, note, level }: { label: string; value: string; note?: string; level?: "good" | "warn" | "bad" }) {
   return <div class={"tile" + (level ? " " + level : "")}><small>{label}</small><b>{value}</b>{note && <span>{note}</span>}</div>;
+}
+
+// MARK: The apps' side (Encore Cloud)
+
+type CloudState = "on" | "open" | "other" | "old" | "down";
+const cloudState = (e: unknown): CloudState => {
+  const { status, body } = e as { status?: number; body?: { approvalOn?: boolean } };
+  return status === 403 ? (body?.approvalOn === false ? "open" : "other") : status === 404 ? "old" : "down";
+};
+
+const CLOUD_NOTES: Record<Exclude<CloudState, "on">, [string, string]> = {
+  open: ["Anyone Can Use Your Encore Cloud", "To approve accounts yourself, and see what's played in the apps, add a repository secret on GitHub named ENCORE_OWNER_EMAIL with the address of your Stremio account, then run the Encore Cloud workflow. Everyone who uses it now keeps their access."],
+  other: ["App Activity Belongs to Another Account", "The ENCORE_OWNER_EMAIL secret names a different Stremio account than the one you're signed in with. Sign in with that one, or change the secret and run the Encore Cloud workflow."],
+  old: ["Encore Cloud Needs an Update", "Run the Encore Cloud workflow on GitHub to see people and plays from the apps here."],
+  down: ["Encore Cloud Didn't Answer", "People and plays from the apps are missing for now. Nothing has been lost."],
+};
+
+function CloudNote({ state }: { state: CloudState | null }) {
+  if (!state || state === "on") return null;
+  const [title, detail] = CLOUD_NOTES[state];
+  return <section class="group"><div class="setting"><div class="words"><b>{title}</b><small>{detail}</small></div></div></section>;
+}
+
+/** Accounts that signed in to an app and wait for a yes. */
+function Waiting({ people, onChange }: { people: AppPerson[]; onChange: () => void }) {
+  const [failed, setFailed] = useState("");
+  const waiting = people.filter((p) => p.status === "pending");
+  if (!waiting.length) return null;
+  const decide = async (p: AppPerson, status: "approved" | "removed") => {
+    setFailed("");
+    await cloudAdmin.change(p.email, { status }).catch(() => setFailed(p.email));
+    onChange();
+  };
+  return (
+    <>
+      <h2 class="group-title">Waiting for Your Approval</h2>
+      <section class="group">
+        {waiting.map((p) => (
+          <div key={p.email} class="setting">
+            <div class="words"><b>{p.email}</b><small>{failed === p.email ? "That didn't work. Try again." : `Signed in to an Encore app ${ago(p.since)}. Their app works meanwhile, without syncing.`}</small></div>
+            <span class="actions"><button class="pill primary small" onClick={() => decide(p, "approved")}>Approve</button><button class="pill secondary small" onClick={() => decide(p, "removed")}>Decline</button></span>
+          </div>
+        ))}
+      </section>
+    </>
+  );
 }
 
 // MARK: The page
@@ -66,27 +113,46 @@ function OverviewView() {
   const [o, setO] = useState<Overview | null>(null);
   const [failed, setFailed] = useState(false);
   const [stopping, setStopping] = useState<string | null>(null);
+  const [apps, setApps] = useState<AppOverview | null>(null);
+  const [people, setPeople] = useState<AppPerson[]>([]);
+  const [cloud, setCloud] = useState<CloudState | null>(null);
   const load = () => admin.overview().then((x) => { setO(x); setFailed(false); }, () => setFailed(true));
-  useEffect(() => { load(); const t = setInterval(load, 10_000); return () => clearInterval(t); }, []);
+  const loadApps = async () => {
+    if (!cloudAdmin.available()) return;
+    try {
+      const x = await cloudAdmin.overview();
+      setApps(x); setCloud("on");
+      setPeople(x.waiting ? await cloudAdmin.people() : []);
+    } catch (e) { setApps(null); setCloud(cloudState(e)); }
+  };
+  useEffect(() => {
+    load(); loadApps();
+    const t = setInterval(load, 10_000), u = setInterval(loadApps, 20_000);
+    return () => { clearInterval(t); clearInterval(u); };
+  }, []);
   if (o) { o.live = o.live || []; o.problems = o.problems || []; o.traffic = o.traffic || []; }
   if (!o) return failed ? <p class="quiet pad">The server didn't answer. It may be restarting.</p> : <div class="pad"><div class="spinner" /></div>;
   const s = o.server;
   const max = Math.max(1, ...o.traffic.map((t) => t.bytes));
   const day = o.traffic.slice(-24).reduce((n, t) => n + t.bytes, 0);
+  const live = [...o.live.map((p) => ({ ...p, app: false })), ...(apps?.live || []).map((p) => ({ ...p, app: true }))].sort((a, b) => b.at - a.at);
+  const problems = [...o.problems, ...(apps?.problems || [])].sort((a, b) => b.at - a.at);
   const stop = async (p: Play) => { await admin.endPlay(p.id).catch(() => {}); setStopping(null); load(); };
   return (
     <div class="admin-body">
+      <CloudNote state={cloud} />
+      <Waiting people={people} onChange={loadApps} />
       <h2 class="group-title">Watching Now</h2>
-      {o.live.length ? (
+      {live.length ? (
         <section class="group">
-          {o.live.map((p) => (
+          {live.map((p) => (
             <div key={p.id} class="setting live-row">
               <div class="words">
                 <b>{p.title}{p.episode ? <span class="dim"> · {p.episode}</span> : null}</b>
                 <small>{[who(p), p.profile && p.profile !== who(p) ? `as ${p.profile}` : "", p.device, p.quality, MODES[p.mode || ""] || p.mode].filter(Boolean).join(" · ")}</small>
                 <small>Started {clockTime(p.at)} · {duration(Math.max(p.watched, Date.now() / 1000 - p.at))} in{p.stalls ? ` · ${p.stalls} stall${p.stalls === 1 ? "" : "s"}` : ""}</small>
               </div>
-              {stopping === p.id
+              {p.app ? <small class="dim">In the app</small> : stopping === p.id
                 ? <span class="actions"><button class="pill small danger" onClick={() => stop(p)}>Stop</button><button class="pill secondary small" onClick={() => setStopping(null)}>Cancel</button></span>
                 : <button class="pill secondary small" onClick={() => setStopping(p.id)}>Stop…</button>}
             </div>
@@ -98,7 +164,7 @@ function OverviewView() {
       <div class="tiles">
         <Tile label="Processor" value={s.load >= 0 ? `${Math.round(s.load * 100)}%` : "–"} note={`${s.cpus} cores`} level={s.load > 0.9 ? "bad" : s.load > 0.6 ? "warn" : "good"} />
         <Tile label="Memory" value={s.memory >= 0 ? `${Math.round(s.memory * 100)}%` : "–"} level={s.memory > 0.9 ? "bad" : s.memory > 0.75 ? "warn" : "good"} />
-        <Tile label="Watching Now" value={String(o.live.length)} note={s.converting ? `${s.converting} converting` : `Converting: ${s.convertMode}`} />
+        <Tile label="Watching Now" value={String(live.length)} note={s.converting ? `${s.converting} converting` : `Converting: ${s.convertMode}`} />
         <Tile label="Last 24 Hours" value={bytes(day)} note="sent to viewers" />
         <Tile label="Up For" value={duration(s.uptime)} note={s.version} />
         <Tile label="Saved Data" value={bytes(s.dataBytes)} note="people and activity" />
@@ -111,16 +177,16 @@ function OverviewView() {
         </div>
         <div class="axis"><span>48 hours ago</span><span>24 hours ago</span><span>Now</span></div>
       </div>
-      <p class="quiet note">Counted since the server last started. Files played from the source directly don't pass through it.</p>
+      <p class="quiet note">Counted since the server last started. Files played from the source directly, and everything played in the apps, don't pass through it.</p>
 
       <h2 class="group-title">Problems</h2>
-      {o.problems.length ? (
+      {problems.length ? (
         <section class="group">
-          {o.problems.slice(0, 15).map((p, i) => (
+          {problems.slice(0, 15).map((p, i) => (
             <div key={i} class="setting"><div class="words"><b class="problem-text">{p.what}</b><small>{[ago(p.at), p.who].filter(Boolean).join(" · ")}</small></div></div>
           ))}
         </section>
-      ) : <p class="quiet pad">Nothing has gone wrong since the server started.</p>}
+      ) : <p class="quiet pad">Nothing has gone wrong lately.</p>}
     </div>
   );
 }
@@ -128,40 +194,99 @@ function OverviewView() {
 // MARK: People
 
 function PeopleView() {
-  const [people, setPeople] = useState<RelayPerson[] | null>(null);
-  useEffect(() => { relayPeople().then(setPeople, () => setPeople([])); }, []);
+  const [web, setWeb] = useState<RelayPerson[] | null>(null);
+  const [apps, setApps] = useState<AppPerson[]>([]);
+  const [cloud, setCloud] = useState<CloudState | null>(null);
+  const [adding, setAdding] = useState("");
+  const [said, setSaid] = useState("");
+  const loadApps = () => cloudAdmin.available() ? cloudAdmin.people().then((p) => { setApps(p); setCloud("on"); }, (e) => setCloud(cloudState(e))) : Promise.resolve();
+  useEffect(() => { Promise.all([relayPeople().catch(() => []), loadApps()]).then(([p]) => setWeb(p)); }, []);
+  const people: Person[] | null = web && mergePeople(web, apps);
+  const removed = apps.filter((a) => a.status === "removed" && !web?.some((p) => p.email === a.email));
+  const allow = async (email: string) => {
+    setSaid("");
+    try { await cloudAdmin.change(email, { status: "approved" }); setAdding(""); setSaid(`${email} can use the apps.`); } catch { setSaid("That didn't work. Check the address and try again."); }
+    loadApps();
+  };
   if (!people) return <div class="pad"><div class="spinner" /></div>;
   return (
     <div class="admin-body">
+      <CloudNote state={cloud} />
+      <Waiting people={apps} onChange={loadApps} />
+      {apps.some((a) => a.status === "pending") && <h2 class="group-title">People</h2>}
       <section class="group">
         {people.map((p) => {
           const status = p.paused ? "Paused" : p.watching ? "Watching now" : `Last seen ${ago(p.lastSeen)}`;
           return (
             <button key={p.email} class="setting person-head" onClick={() => go(`/admin/people/${encodeURIComponent(p.email)}`)}>
               <span class="initial">{(p.name || p.email).charAt(0).toUpperCase()}</span>
-              <div class="words"><b>{p.name || p.email}{p.you ? " (you)" : ""}</b><small>{[p.name ? p.email : "", p.admin ? "Owner" : "", status].filter(Boolean).join(" · ")}</small></div>
+              <div class="words"><b>{p.name || p.email}{p.you ? " (you)" : ""}</b><small>{[p.name ? p.email : "", p.admin ? "Owner" : cloud === "on" ? where(p) : "", status].filter(Boolean).join(" · ")}</small></div>
               {p.paused ? <i class="badge-paused">Paused</i> : p.watching ? <i class="badge-live">Live</i> : null}
               <span class="chev" aria-hidden="true">›</span>
             </button>
           );
         })}
       </section>
-      <p class="quiet note"><button class="link" onClick={() => go("/admin?tab=invites", { replace: true })}>Invite someone</button> to add a person.</p>
+      <p class="quiet note"><button class="link" onClick={() => go("/admin?tab=invites", { replace: true })}>Invite someone</button> to use Encore Web and the apps.</p>
+      {cloud === "on" && (
+        <>
+          <h2 class="group-title">Apps Only</h2>
+          <section class="group">
+            <form class="setting" onSubmit={(e) => { e.preventDefault(); if (adding.trim()) allow(adding.trim().toLowerCase()); }}>
+              <div class="words"><b>Approve an Account</b><small role="status">{said || "Lets a Stremio account use the apps with syncing, before they ask."}</small></div>
+              <input class="field name-field" type="email" autocapitalize="none" placeholder="Their Stremio email" value={adding} maxLength={200} onInput={(e) => setAdding((e.target as HTMLInputElement).value)} />
+              <button class="pill primary small" disabled={!adding.trim()}>Approve</button>
+            </form>
+          </section>
+        </>
+      )}
+      {removed.length > 0 && (
+        <>
+          <h2 class="group-title">Removed</h2>
+          <section class="group">
+            {removed.map((p) => (
+              <div key={p.email} class="setting"><div class="words"><b>{p.name || p.email}</b>{p.name && <small>{p.email}</small>}</div><button class="pill secondary small" onClick={() => allow(p.email)}>Allow Again</button></div>
+            ))}
+          </section>
+        </>
+      )}
     </div>
   );
 }
 
 function PersonView({ email }: { email: string }) {
   const [p, setP] = useState<PersonPage | null>(null);
+  const [web, setWeb] = useState<PersonPage | null>(null);
+  const [app, setApp] = useState<AppPersonPage | null>(null);
+  const [trouble, setTrouble] = useState("");
   const [failed, setFailed] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [naming, setNaming] = useState(false);
-  const load = () => admin.person(email).then(setP, () => setFailed(true));
+  const load = async () => {
+    const [w, a] = await Promise.all([admin.person(email).catch(() => null), cloudAdmin.available() ? cloudAdmin.person(email).catch(() => null) : null]);
+    const merged = mergePage(w, a);
+    setWeb(w); setApp(a);
+    if (merged) setP(merged); else setFailed(true);
+  };
   useEffect(() => { load(); }, [email]);
-  if (!p) return <div class="page padded admin">{failed ? <p class="quiet pad">This person doesn't use this server.</p> : <div class="pad"><div class="spinner" /></div>}</div>;
+  if (!p) return <div class="page padded admin">{failed ? <p class="quiet pad">No one by that address uses Encore here.</p> : <div class="pad"><div class="spinner" /></div>}</div>;
   const change = async (edit: { paused?: boolean; streams?: number; convert?: boolean; direct?: boolean; name?: string }) => {
     setP({ ...p, ...edit });
-    await relayChange(p.email, edit).catch(load);
+    setTrouble("");
+    // The same decision on both sides: this server, and Encore Cloud for the apps.
+    const forApps = { ...(edit.paused !== undefined ? { status: edit.paused ? "paused" as const : "approved" as const } : {}), ...(edit.name !== undefined ? { name: edit.name } : {}) };
+    try {
+      await Promise.all([web && relayChange(p.email, edit), app && !(app.status === "removed" && edit.paused !== undefined) && Object.keys(forApps).length ? cloudAdmin.change(p.email, forApps) : null]);
+    } catch { setTrouble("That change didn't reach everything. This is how things stand now; try again."); load(); }
+  };
+  const remove = async () => {
+    setTrouble("");
+    try {
+      // Encore Cloud first: if it fails, they're still listed and it can be tried again.
+      if (app) await cloudAdmin.change(p.email, { status: "removed" });
+      if (web) await relayRemove(p.email);
+      go("/admin?tab=people");
+    } catch { setConfirm(false); setTrouble("They couldn't be removed everywhere. Try again."); load(); }
   };
   const s = p.summary;
   const byDay = new Map<string, Play[]>();
@@ -198,7 +323,14 @@ function PersonView({ email }: { email: string }) {
         <>
           <h2 class="group-title">Access</h2>
           <section class="group">
-            <div class="setting">
+            {trouble && <div class="setting"><div class="words"><b class="problem-text">{trouble}</b></div></div>}
+            {cloudAdmin.available() && app?.status === "removed" && (
+              <div class="setting"><div class="words"><b>Apps</b><small>Syncing in the apps is off for them.</small></div><button class="pill secondary small" onClick={() => cloudAdmin.change(p.email, { status: "approved" }).then(load, load)}>Allow Again</button></div>
+            )}
+            {!web && (
+              <div class="setting"><div class="words"><b>Encore Web</b><small>They use the apps. To use Encore Web they need an invitation link.</small></div><button class="pill secondary small" onClick={() => go("/admin?tab=invites")}>Invite…</button></div>
+            )}
+            {web && <><div class="setting">
               <div class="words"><b>Screens at Once</b><small>How many streams they can watch at the same time.</small></div>
               <div class="segmented" role="radiogroup" aria-label="Screens at once">
                 {[1, 2, 3].map((n) => <button key={n} role="radio" aria-checked={p.streams === n} class={p.streams === n ? "on" : ""} onClick={() => change({ streams: n })}>{n}</button>)}
@@ -211,15 +343,15 @@ function PersonView({ email }: { email: string }) {
             <div class="setting">
               <div class="words"><b>Play Straight From the Source</b><small>Off: everything they watch passes through this server, so the source only ever sees the server.</small></div>
               <Toggle label="Play straight from the source" on={p.direct} onChange={(v) => change({ direct: v })} />
-            </div>
+            </div></>}
             <div class="setting">
-              <div class="words"><b>{p.paused ? "Paused" : "Pause Access"}</b><small>{p.paused ? "Nothing plays for them until you resume." : "Stops what they're watching now; nothing plays until you resume."}</small></div>
+              <div class="words"><b>{p.paused ? "Paused" : "Pause Access"}</b><small>{p.paused ? "Encore Web plays nothing for them, and their apps don't sync, until you resume." : "Encore Web stops at once, and their apps stop syncing, until you resume."}</small></div>
               <Toggle label="Paused" on={p.paused} onChange={(v) => change({ paused: v })} />
             </div>
             <div class="setting">
-              <div class="words"><b>Remove</b><small>Takes them off this server and deletes their activity here. They'd need a new invitation.</small></div>
+              <div class="words"><b>Remove</b><small>Takes them off Encore Web and Encore Cloud and deletes their activity. The apps keep working on their devices, without syncing. Their profiles come back if you allow them again.</small></div>
               {confirm
-                ? <span class="actions"><button class="pill small danger" onClick={async () => { await relayRemove(p.email).catch(() => {}); go("/admin?tab=people"); }}>Remove</button><button class="pill secondary small" onClick={() => setConfirm(false)}>Cancel</button></span>
+                ? <span class="actions"><button class="pill small danger" onClick={remove}>Remove</button><button class="pill secondary small" onClick={() => setConfirm(false)}>Cancel</button></span>
                 : <button class="pill secondary small danger" onClick={() => setConfirm(true)}>Remove…</button>}
             </div>
           </section>
@@ -236,7 +368,7 @@ function PersonView({ email }: { email: string }) {
             </div>
           ))}
         </div>
-      ) : <p class="quiet pad">Not reported yet: their profiles show here once they open Encore Web.</p>}
+      ) : <p class="quiet pad">Not reported yet: their profiles show here once they open Encore.</p>}
 
       {p.devices && Object.keys(p.devices).length > 0 && (
         <>

@@ -39,8 +39,12 @@ public struct SkipSegmentService: Sendable {
     /// Encore Cloud, which asks TheIntroDB on the app's behalf: its bot protection can turn away a TV or
     /// a phone, but not a request from Cloudflare's own network.
     public let proxy: URL?
+    /// Who is asking, for the proxy only (never sent to TheIntroDB).
+    public let proxyHeaders: [String: String]
 
-    public init(http: HTTPClient = HTTPClient(), proxy: URL? = nil) { self.http = http; self.proxy = proxy }
+    public init(http: HTTPClient = HTTPClient(), proxy: URL? = nil, proxyHeaders: [String: String] = [:]) {
+        self.http = http; self.proxy = proxy; self.proxyHeaders = proxyHeaders
+    }
 
     /// - Parameters:
     ///   - metaID: the title id (`tt…`, `kitsu:…`, `mal:…`).
@@ -126,7 +130,8 @@ public struct SkipSegmentService: Sendable {
         if let url = direct.url { urls.append(url) }
 
         for url in urls {
-            if let response = try? await http.get(url, as: IntroDBResponse.self, timeout: 6) {
+            let headers = proxy != nil && url.host == proxy?.host ? proxyHeaders : [:]
+            if let response = try? await http.get(url, as: IntroDBResponse.self, timeout: 6, headers: headers) {
                 return Self.segments(from: response, duration: duration)
             }
         }

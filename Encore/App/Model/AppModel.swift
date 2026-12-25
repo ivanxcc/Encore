@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 import EncoreKit
 
 /// The root of the app's state. It owns exactly one open household at a time; switching households
@@ -18,11 +21,17 @@ final class AppModel: ObservableObject {
     @Published private(set) var libraryRevision = 0
     @Published var syncError: String?
     /// Encore Cloud, when this build was released with ENCORE_CLOUD_URL set.
-    let cloud = CloudClient.configured()
+    let cloud: CloudClient? = {
+        var cloud = CloudClient.configured()
+        cloud?.clientName = DeviceName.client
+        return cloud
+    }()
     @Published private(set) var cloudStatus: CloudStatus = .off
 
     enum CloudStatus: Equatable {
         case off, syncing, synced(Date), failed(String)
+        /// The cloud's owner hasn't approved this account, or has paused it: the cloud's own words.
+        case notApproved(String)
     }
 
     init() {
@@ -214,10 +223,14 @@ final class AppModel: ObservableObject {
         guard let cloud else { cloudStatus = .off; return }
         let session = self.session
         cloudStatus = .syncing
+        // The open household and the list of households can belong to different accounts (a household
+        // someone shared): one waiting for approval doesn't stop the other from syncing.
+        var refusal: String?
         do {
             // 1. The open household: its profiles, their history, its settings.
             if session.isSignedIn,
-               let outcome = try await CloudSync(client: cloud).sync(session, name: household.name, symbol: household.symbol),
+               let outcome = try await approved({ try await CloudSync(client: cloud).sync(session, name: self.household.name, symbol: self.household.symbol) },
+                                                orElse: { refusal = $0 }),
                session === self.session {
                 let profilesBefore = profiles.count
                 if outcome.name != household.name || outcome.symbol != household.symbol {
@@ -236,12 +249,17 @@ final class AppModel: ObservableObject {
                 }
             }
             // 2. The list of households: the ones your home account manages appear on every device.
-            let directoryOutcome = try await DirectorySync(client: cloud).sync(directory, activeID: household.id)
+            let directoryOutcome = try await approved({ try await DirectorySync(client: cloud).sync(self.directory, activeID: self.household.id) },
+                                                      orElse: { refusal = $0 })
             households = directory.registry().households
             if session === self.session, !session.isSignedIn {
                 reloadProfiles()   // a household without an account may have just received its profiles
             }
-            cloudStatus = session.isSignedIn || directoryOutcome != nil ? .synced(Date()) : .off
+            if let refusal {
+                cloudStatus = .notApproved(refusal)
+            } else {
+                cloudStatus = session.isSignedIn || directoryOutcome != nil ? .synced(Date()) : .off
+            }
             // Only the first sync after launch or sign-in may ask "Who's watching?"; a later one (Sync Now
             // in Settings) never takes the viewer away from what they're doing.
             if session.isSignedIn { profileWasAutoPicked = false }
@@ -254,6 +272,29 @@ final class AppModel: ObservableObject {
         } catch {
             cloudStatus = .failed("Encore Cloud sync failed: \(error.localizedDescription)")
         }
+    }
+
+    /// Runs a sync step; an account that isn't approved is noted rather than treated as a failure.
+    private func approved<T>(_ step: () async throws -> T?, orElse refused: (String) -> Void) async throws -> T? {
+        do { return try await step() } catch let CloudClient.CloudError.notApproved(message) {
+            refused(message)
+            return nil
+        }
+    }
+
+    /// Tells the cloud's owner about a play, as the account of the household it's watched in.
+    func report(_ play: PlayReport) {
+        guard let cloud, let key = signedInKey() else { return }
+        #if os(iOS) || os(tvOS)
+        // Leaving the player is often leaving the app: ask for the moment it takes to send.
+        let task = UIApplication.shared.beginBackgroundTask()
+        Task {
+            await cloud.report(play, authKey: key)
+            UIApplication.shared.endBackgroundTask(task)
+        }
+        #else
+        Task { await cloud.report(play, authKey: key) }
+        #endif
     }
 
     /// The household whose account holds this device's list of households.
@@ -360,7 +401,7 @@ final class AppModel: ObservableObject {
     }
 
     /// Any signed-in household's session, to authenticate requests that aren't about a household.
-    private func signedInKey() -> String? {
+    func signedInKey() -> String? {
         if let key = session.cloudAuthKey { return key }
         for other in households where other.id != household.id {
             if let key = HouseholdSession(scope: directory.scope(for: other)).cloudAuthKey { return key }
@@ -417,7 +458,7 @@ final class AppModel: ObservableObject {
     func extras(for meta: MetaPreview) async -> TitleExtras? {
         let imdb = meta.id.split(separator: ":").first.map(String.init) ?? meta.id
         if let hit = extrasCache[imdb] { return hit }
-        guard let cloud, let extras = await cloud.titleExtras(imdbID: imdb, type: meta.type) else { return nil }
+        guard let cloud, let extras = await cloud.titleExtras(imdbID: imdb, type: meta.type, authKey: signedInKey()) else { return nil }
         extrasCache[imdb] = extras
         return extras
     }
@@ -429,7 +470,7 @@ final class AppModel: ObservableObject {
         let key = "\(tmdbID):\(season)"
         if let hit = runtimeCache[key] { return hit }
         guard let cloud else { return [:] }
-        let runtimes = await cloud.episodeRuntimes(tmdbID: tmdbID, season: season)
+        let runtimes = await cloud.episodeRuntimes(tmdbID: tmdbID, season: season, authKey: signedInKey())
         if !runtimes.isEmpty { runtimeCache[key] = runtimes }
         return runtimes
     }

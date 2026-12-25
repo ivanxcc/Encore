@@ -55,9 +55,10 @@ public struct HTTPClient: Sendable {
         self.retryDelay = retryDelay
     }
 
-    public func get<T: Decodable>(_ url: URL, as type: T.Type, timeout: TimeInterval = 15) async throws -> T {
+    public func get<T: Decodable>(_ url: URL, as type: T.Type, timeout: TimeInterval = 15, headers: [String: String] = [:]) async throws -> T {
         var request = URLRequest(url: url)
         request.timeoutInterval = timeout
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         return try await decode(T.self, from: send(request))
     }

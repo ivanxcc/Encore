@@ -671,6 +671,8 @@ func (r *Relay) routes() http.Handler {
 	mux.HandleFunc("GET /v1/admin/overview", r.adminOnly(r.handleOverview))
 	mux.HandleFunc("GET /v1/admin/people/{email}", r.adminOnly(r.handlePerson))
 	mux.HandleFunc("DELETE /v1/admin/plays/{id}", r.adminOnly(r.handleEndPlay))
+	mux.HandleFunc("POST /v1/voucher", r.authed(r.handleVoucher))
+	mux.HandleFunc("GET /v1/voucher/key", r.adminOnly(r.handleVoucherKey))
 	mux.HandleFunc("GET /v1/invites", r.adminOnly(r.handleInvites))
 	mux.HandleFunc("DELETE /v1/invites/{id}", r.adminOnly(r.handleRevokeInvite))
 	mux.HandleFunc("POST /v1/lab/token", r.handleLabToken)

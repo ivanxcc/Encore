@@ -26,6 +26,8 @@ export const auth = saved<Auth | null>("auth", null);
 export const relayToken = saved<{ value: string; expiresAt: number; admin?: boolean } | null>("relay", null);
 export const profileId = saved<string | null>("profile", null);
 export const config = signal<{ cloud: string }>({ cloud: "" });
+/** Why Encore Cloud won't sync for this account, in its own words ("" when it does). */
+export const cloudRefusal = signal("");
 /** An invitation to this relay, from a link someone shared, until it has been used. */
 export const pendingInvite = saved<string | null>("invite", null);
 
