@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -650,7 +649,10 @@ func verifyToken(secret, token string, now time.Time) bool {
 
 // MARK: HTTP
 
-func (r *Relay) Handler() http.Handler {
+// Handler is the relay as the world sees it: everything behind the door (door.go).
+func (r *Relay) Handler() http.Handler { return r.guarded(r.routes()) }
+
+func (r *Relay) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, map[string]any{"ok": true}) })
 	mux.HandleFunc("POST /v1/session", r.authed(r.handleSession))
@@ -692,17 +694,20 @@ func (r *Relay) Handler() http.Handler {
 		w.Write(hlsScript)
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		// Any site may call the relay: access is by token and unguessable stream ids, never cookies.
-		h := w.Header()
-		h.Set("Access-Control-Allow-Origin", "*")
-		h.Set("Access-Control-Expose-Headers", "Server-Timing")
-		h.Set("Timing-Allow-Origin", "*")
-		if req.Method == http.MethodOptions {
-			h.Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-			h.Set("Access-Control-Allow-Headers", "authorization, content-type")
-			h.Set("Access-Control-Max-Age", "86400")
-			w.WriteHeader(http.StatusNoContent)
-			return
+		// Players elsewhere (a cast receiver) may read a stream, by its unguessable id. Everything else is
+		// for this server's own pages only.
+		if isMedia(req.URL.Path) {
+			h := w.Header()
+			h.Set("Access-Control-Allow-Origin", "*")
+			h.Set("Access-Control-Expose-Headers", "Server-Timing")
+			h.Set("Timing-Allow-Origin", "*")
+			if req.Method == http.MethodOptions {
+				h.Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+				h.Set("Access-Control-Allow-Headers", "range")
+				h.Set("Access-Control-Max-Age", "86400")
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
 		}
 		mux.ServeHTTP(w, req)
 	})
@@ -1014,6 +1019,9 @@ func (r *Relay) saveOwners() {
 		}
 	}
 	for id, inv := range r.invites { // closed invitations are kept a month, for the list
+		if _, member := r.owners[inv.UsedBy]; member {
+			continue // still opens the door for their next device
+		}
 		if (inv.UsedBy != "" || inv.Revoked || inv.Expires < now) && now-max(inv.Expires, inv.UsedAt) > 30*86400 {
 			delete(r.invites, id)
 		}
@@ -1026,13 +1034,17 @@ func (r *Relay) saveOwners() {
 
 // limited counts a guess at the relay code from an address and says whether it has had too many.
 func (r *Relay) limited(req *http.Request) bool {
-	host, _, _ := net.SplitHostPort(req.RemoteAddr)
-	if fwd := req.Header.Get("X-Forwarded-For"); fwd != "" {
-		host = strings.TrimSpace(strings.Split(fwd, ",")[0])
-	}
+	host := caller(req)
 	now := time.Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if len(r.attempts) > 1000 { // forget addresses that have stopped trying
+		for h, tries := range r.attempts {
+			if len(tries) == 0 || now.Sub(tries[len(tries)-1]) >= 10*time.Minute {
+				delete(r.attempts, h)
+			}
+		}
+	}
 	recent := r.attempts[host][:0]
 	for _, t := range r.attempts[host] {
 		if now.Sub(t) < 10*time.Minute {
@@ -1048,10 +1060,11 @@ func (r *Relay) limited(req *http.Request) bool {
 }
 
 func (r *Relay) codeMatches(code string) bool {
-	clean := func(s string) string {
-		return strings.ToUpper(strings.NewReplacer("-", "", " ", "").Replace(s))
-	}
-	return len(r.cfg.LabCode) >= 8 && subtle.ConstantTimeCompare([]byte(clean(code)), []byte(clean(r.cfg.LabCode))) == 1
+	return len(r.cfg.LabCode) >= 8 && subtle.ConstantTimeCompare([]byte(cleanCode(code)), []byte(cleanCode(r.cfg.LabCode))) == 1
+}
+
+func cleanCode(s string) string {
+	return strings.ToUpper(strings.NewReplacer("-", "", " ", "").Replace(s))
 }
 
 // handleAuth gives the web app a token. A Stremio account is linked to this relay once, by entering
@@ -1138,6 +1151,7 @@ func (r *Relay) handleAuth(w http.ResponseWriter, req *http.Request) {
 		r.mu.Unlock()
 	}
 	expires := time.Now().Add(7 * 24 * time.Hour)
+	r.givePass(w, req, "member:"+email) // renewed at each sign-in, and theirs from now on
 	r.seen(email)
 	r.mu.Lock()
 	admin := r.owners[email].Admin

@@ -33,6 +33,7 @@ this frame by frame.
 ```
 GET    /                      the web app (Encore/Web), built into the relay
 GET    /config.json           where the web app finds Encore Cloud
+POST   /v1/door               {invite | code | token}  -> a cookie that lets this device in (see The door)
 POST   /v1/auth               {authKey, code? | invite?}  -> a 7-day token for a signed-in Stremio account.
                               An account is linked once, with the relay code or an invitation
 POST   /v1/invite             -> a link that lets one more account in, once, within 7 days
@@ -69,6 +70,14 @@ boundaries, so seeking works the same way. It's a last resort: the web app tries
 as it is first. One converted stream runs at a time, at 720p (1080p on machines with 8 or more cores),
 using all but one core; HDR is tone-mapped when ffmpeg has `zscale`. `RELAY_CONVERT=off|720|1080` in
 `relay.env` changes that.
+
+**The door.** The server is for the people its owner shares it with. A device that hasn't been let in
+gets a plain page that says only that the server is private: no app, no API, no name. An invitation link
+lets a device in, and so does the relay code, or having been signed in here before. The device keeps a
+cookie (180 days, renewed at sign-in). A used invitation link still links only the one account, but goes
+on opening the door for that person's other devices. Removing someone, withdrawing an invitation, or
+changing `RELAY_LAB_CODE` shuts the door again at once. The door comes on top of the sign-in, never
+instead of it. Open without it: `/healthz`, and streams by their unguessable ids (AirPlay has no cookie).
 
 **Who may do what.** The first account linked with the relay code owns the relay: it invites people,
 sees and manages them, reads `/v1/stats`, and opens `/lab` (from a browser signed in to Encore Web).
@@ -121,6 +130,9 @@ It fits in beside what the server already runs, and keeps everything in `/opt/en
 
 It prints the next steps and a short lab code. Run the same command to update; add `-s status` or
 `-s uninstall` after `bash` to check on it or remove it (uninstalling touches nothing else).
+
+The reverse proxy in front must set `X-Forwarded-For` and `X-Forwarded-Proto` (Caddy and Pangolin do):
+the limit on guesses and the cookie's HTTPS-only mark depend on them.
 
 Open the lab page on the device you want to test (a Tesla, a TV browser), enter the code, sign in with
 Encore pairing, play something from Continue Watching, run the seek test, and copy the report.

@@ -9,6 +9,9 @@ if (location.pathname === "/join" && location.hash.length > 20) {
 }
 import { App, Offline } from "./ui/app";
 
+// The server's private page let this device in: it needn't wonder whether cookies work here.
+try { sessionStorage.removeItem("door"); } catch {}
+
 // An app, not a document: the page keeps its scale. Safari ignores user-scalable for pinches, so its
 // gesture events are stopped too (double-tap zoom is off through touch-action in the stylesheet).
 for (const name of ["gesturestart", "gesturechange"]) document.addEventListener(name, (e) => e.preventDefault(), { passive: false });

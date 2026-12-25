@@ -306,9 +306,14 @@ export async function relayAuth(code?: string, fresh = false): Promise<string> {
   if (!code && !fresh && have && have.expiresAt - now > 86400) return have.value;
   // A link someone shared stands in for the code, once.
   const invite = code ? undefined : pendingInvite.value || undefined;
-  const r = await fetch("/v1/auth", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ authKey: auth.value?.key, code, invite }) });
+  const r = await fetch("/v1/auth", { method: "POST", headers: { "content-type": "application/json", ...(have ? { authorization: "Bearer " + have.value } : {}) }, body: JSON.stringify({ authKey: auth.value?.key, code, invite }) });
   const body = await r.json().catch(() => ({}));
   if (invite && r.status !== 401) pendingInvite.value = null;
+  if (r.status === 403 && body.door) {   // this device isn't let in (any more): the server's own page says so
+    relayToken.value = null;
+    if (have) location.reload();
+    throw new NeedsCode(body.error);
+  }
   if (r.status === 403 && body.paused) { relayToken.value = null; throw new Paused(body.error); }
   if (r.status === 403 && body.needsCode && fresh) relayToken.value = null;   // taken off the server
   if (r.status === 403 && body.needsCode) throw new NeedsCode(code || invite ? body.error : "");

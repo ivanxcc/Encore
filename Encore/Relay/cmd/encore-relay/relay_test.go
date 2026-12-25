@@ -71,7 +71,7 @@ func TestTheAPIEndToEnd(t *testing.T) {
 
 	relay := NewRelay(Config{Secret: secret, LabCode: "K7QM-2XPD", CacheDir: t.TempDir(), AllowPrivate: true, FFmpeg: "ffmpeg", FFprobe: "ffprobe"})
 	defer relay.Close()
-	h := relay.Handler()
+	h := relay.routes()
 
 	// No token, no stream.
 	if code, _ := post(t, h, "/v1/session", "", map[string]string{"url": files.URL + "/avc-ac3.mkv"}); code != 401 {
@@ -118,7 +118,7 @@ func TestTheAPIEndToEnd(t *testing.T) {
 	// Turned off, nothing is offered for converting.
 	off := NewRelay(Config{Secret: secret, CacheDir: t.TempDir(), FFmpeg: "ffmpeg", AllowPrivate: true, Convert: "off"})
 	defer off.Close()
-	if _, hevc := post(t, off.Handler(), "/v1/session", token, map[string]any{"url": files.URL + "/hevc.mkv", "convert": true}); hevc["mode"] != "unsupported" || hevc["convertible"] == true {
+	if _, hevc := post(t, off.routes(), "/v1/session", token, map[string]any{"url": files.URL + "/hevc.mkv", "convert": true}); hevc["mode"] != "unsupported" || hevc["convertible"] == true {
 		t.Fatalf("hevc with converting off: %v", hevc)
 	}
 	if _, txt := post(t, h, "/v1/session", token, map[string]any{"url": files.URL + "/notes.txt"}); txt["mode"] != "unsupported" {
@@ -171,7 +171,7 @@ func TestAccountLinking(t *testing.T) {
 	data := t.TempDir()
 	cfg := Config{Secret: secret, LabCode: "K7QM-2XPD", CacheDir: t.TempDir(), DataDir: data, StremioAPI: stremio.URL, FFmpeg: "ffmpeg"}
 	relay := NewRelay(cfg)
-	h := relay.Handler()
+	h := relay.routes()
 
 	if code, body := post(t, h, "/v1/auth", "", map[string]string{"authKey": "key-ivan"}); code != 403 || body["needsCode"] != true {
 		t.Fatalf("an unlinked account: %d %v", code, body)
@@ -191,7 +191,7 @@ func TestAccountLinking(t *testing.T) {
 	relay.Close()
 	restarted := NewRelay(cfg)
 	defer restarted.Close()
-	h = restarted.Handler()
+	h = restarted.routes()
 	if code, _ := post(t, h, "/v1/auth", "", map[string]string{"authKey": "key-ivan"}); code != 200 {
 		t.Fatalf("after a restart: %d", code)
 	}
@@ -272,7 +272,7 @@ func TestIndexIsRemembered(t *testing.T) {
 	relay := NewRelay(Config{Secret: secret, CacheDir: t.TempDir(), AllowPrivate: true, FFmpeg: "ffmpeg"})
 	defer relay.Close()
 	token := signToken(secret, "t", time.Now().Add(time.Hour))
-	h := relay.Handler()
+	h := relay.routes()
 	_, first := post(t, h, "/v1/session", token, map[string]any{"url": files.URL + "/token-one/a.mkv"})
 	_, second := post(t, h, "/v1/session", token, map[string]any{"url": files.URL + "/token-two/a.mkv"})
 	if first["mode"] != "remux" || second["mode"] != "remux" {
@@ -317,7 +317,7 @@ func TestMembersCantManage(t *testing.T) {
 	defer stremio.Close()
 	relay := NewRelay(Config{Secret: secret, LabCode: "K7QM-2XPD", CacheDir: t.TempDir(), DataDir: t.TempDir(), StremioAPI: stremio.URL, FFmpeg: "ffmpeg"})
 	defer relay.Close()
-	h := relay.Handler()
+	h := relay.routes()
 	call := func(method, path, token string, body any) (int, map[string]any) {
 		raw, _ := json.Marshal(body)
 		req := httptest.NewRequest(method, path, bytes.NewReader(raw))
@@ -417,7 +417,7 @@ func TestOwnerViews(t *testing.T) {
 	data := t.TempDir()
 	cfg := Config{Secret: secret, LabCode: "K7QM-2XPD", CacheDir: t.TempDir(), DataDir: data, StremioAPI: stremio.URL, FFmpeg: "ffmpeg", AllowPrivate: true}
 	relay := NewRelay(cfg)
-	h := relay.Handler()
+	h := relay.routes()
 	call := func(method, path, token string, body any) (int, map[string]any) {
 		raw, _ := json.Marshal(body)
 		req := httptest.NewRequest(method, path, bytes.NewReader(raw))
@@ -494,7 +494,7 @@ func TestOwnerViews(t *testing.T) {
 	relay.Close()
 	relay = NewRelay(cfg)
 	defer relay.Close()
-	h = relay.Handler()
+	h = relay.routes()
 	_, body = call("GET", "/v1/admin/people/member@example.com", owner, nil)
 	if plays := body["plays"].([]any); len(plays) != 1 || plays[0].(map[string]any)["watched"] != 1900.0 {
 		t.Fatalf("after a restart: %v", body["plays"])
@@ -557,7 +557,7 @@ func TestAppAddresses(t *testing.T) {
 	if _, err := fs.ReadFile(webFiles, "web/index.html"); err != nil {
 		t.Skip("the web app isn't built into this binary")
 	}
-	h := NewRelay(Config{Secret: secret, CacheDir: t.TempDir(), FFmpeg: "ffmpeg"}).Handler()
+	h := NewRelay(Config{Secret: secret, CacheDir: t.TempDir(), FFmpeg: "ffmpeg"}).routes()
 	for path, want := range map[string]int{"/": 200, "/admin/people/someone%40example.com": 200, "/title/series/tt1": 200, "/robots.txt": 404, "/assets/missing.js": 404} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))

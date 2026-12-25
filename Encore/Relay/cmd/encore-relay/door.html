@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="color-scheme" content="dark">
+<title>Private</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #000; color: #fff; font: 17px/1.5 system-ui, sans-serif; text-align: center; }
+  main { width: min(24rem, 100% - 3rem); }
+  h1 { font-size: 1.7rem; margin: 0 0 0.5rem; }
+  p { color: rgba(255, 255, 255, 0.7); margin: 0 0 1.5rem; }
+  input, button { box-sizing: border-box; width: 100%; height: 3.4rem; border: 0; border-radius: 1rem; font: inherit; text-align: center; }
+  input { background: rgba(255, 255, 255, 0.12); color: #fff; margin-bottom: 0.8rem; }
+  button { background: #fff; color: #000; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: 0.5; }
+  :focus-visible { outline: 3px solid #7d8bff; outline-offset: 2px; }
+  #error { color: #ff8a80; min-height: 1.5em; margin: 1rem 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>This server is private</h1>
+  <p>Open the link you were given, or paste it here.</p>
+  <form id="form">
+    <input id="key" aria-label="Link or code" placeholder="Link or code" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+    <button id="go">Continue</button>
+  </form>
+  <p id="error" role="alert"></p>
+</main>
+<script>
+(function () {
+  var form = document.getElementById("form"), key = document.getElementById("key"), go = document.getElementById("go"), error = document.getElementById("error");
+  function read(name) { try { return JSON.parse(localStorage.getItem(name)); } catch (e) { return null; } }
+  function invitation(text) {
+    var at = text.indexOf("#"), s = at >= 0 ? text.slice(at + 1) : text;
+    try { s = decodeURIComponent(s); } catch (e) {}
+    s = s.trim();
+    return /^[\w-]{20,}\.[\w-]{20,}$/.test(s) ? s : "";
+  }
+  // Let in: load the same address again, now as the app. Without cookies that would go round forever.
+  function enter(invite) {
+    var last = 0;
+    try { last = +sessionStorage.getItem("door"); sessionStorage.setItem("door", Date.now()); } catch (e) {}
+    if (Date.now() - last < 8000) { error.textContent = "Allow cookies for this site, then try again."; return; }
+    if (invite) history.replaceState(null, "", "/join#" + invite);
+    location.reload();
+  }
+  function open(body) {
+    return fetch("/v1/door", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+      .then(function (r) { return r.json().then(function (b) { return r.ok ? "" : b.error || "That didn't work."; }); })
+      .catch(function () { return "Couldn't reach the server. Check your connection."; });
+  }
+  form.addEventListener("submit", function (e) {
+    e.preventDefault();
+    var text = key.value.trim(), invite = invitation(text);
+    error.textContent = ""; go.disabled = true;
+    open(invite ? { invite: invite } : { code: text.slice(0, 100) }).then(function (problem) {
+      go.disabled = false;
+      if (problem) error.textContent = problem; else enter(invite);
+    });
+  });
+  // A link opens by itself, and so does a device that was signed in here before.
+  var linked = location.pathname === "/join" ? invitation(location.hash) : "", before = read("encore.relay");
+  (linked ? open({ invite: linked }) : Promise.resolve("none")).then(function (problem) {
+    if (!problem) return enter(linked);
+    if (linked) error.textContent = problem;
+    if (before && before.value) open({ token: before.value }).then(function (p) { if (!p) enter(""); });
+  });
+})();
+</script>
+</body>
+</html>
