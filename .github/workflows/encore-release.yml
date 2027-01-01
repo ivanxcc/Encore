@@ -66,10 +66,11 @@ jobs:
 
   build:
     needs: version
-    runs-on: macos-15
+    # Intel: GitHub had no Apple silicon Macs to give for hours (January 2027). Both build the same apps.
+    runs-on: macos-15-intel
     timeout-minutes: 60
     strategy:
-      fail-fast: true
+      fail-fast: false   # the Apple TV app can still be downloaded from the run if another one fails
       matrix:
         include:
           - platform: iOS
@@ -95,7 +96,13 @@ jobs:
           sudo xcode-select -s "$XCODE"
           echo "::notice::Building with $(xcodebuild -version | head -1) ($XCODE)"
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          # The ready-made tool, checked: Homebrew can take many minutes on an Intel runner.
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          chmod +x "$RUNNER_TEMP/xcodegen/bin/xcodegen"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
       - name: Generate project
         working-directory: Encore
         run: xcodegen generate
