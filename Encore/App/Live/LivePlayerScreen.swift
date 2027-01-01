@@ -70,7 +70,7 @@ struct LivePlayerScreen: View {
             }
             #endif
         }
-        .clipped()
+        // Not clipped: that cut the picture off at the TV's safe area, with the page showing around it.
         .animation(Theme.Motion.content, value: showsInfo)
         .animation(Theme.Motion.content, value: showsControls)
         .animation(Theme.Motion.content, value: showsList)
