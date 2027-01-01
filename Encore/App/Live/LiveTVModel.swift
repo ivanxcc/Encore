@@ -24,6 +24,7 @@ final class LiveTVModel: ObservableObject {
     @Published private(set) var isLoading = false
     @Published private(set) var failed = false
     @Published private var state = LiveTVState()
+    @Published private(set) var guide = LiveGuide()
 
     private var source: Source?
     private var store: LiveTVStore?
@@ -36,6 +37,8 @@ final class LiveTVModel: ObservableObject {
     private var lineup = LiveLineup()
     private var loader: Task<Void, Never>?
     private var checks: Task<Void, Never>?
+    private var guideLoader: Task<Void, Never>?
+    private var guideTriedAt: Date?
 
     // MARK: Loading
 
@@ -68,6 +71,7 @@ final class LiveTVModel: ObservableObject {
 
     /// Reads the line-up again when it's more than a few minutes old (or `force`).
     func refresh(force: Bool = false) {
+        loadGuide()
         guard let source, !source.addons.isEmpty, !isLoading else { return }
         if !force, let loadedAt, Date().timeIntervalSince(loadedAt) < 600 { return }
         isLoading = true
@@ -90,7 +94,8 @@ final class LiveTVModel: ObservableObject {
     private func show(_ lineup: LiveLineup) {
         // A Kids profile sees children's channels only.
         let visible = profile?.isKids == true ? lineup.channels.filter(\.isForKids) : lineup.channels
-        channels = visible
+        channels = GuideMatch.ordered(visible)
+        loadGuide()
         categories = lineup.categories.filter { name in visible.contains { $0.categories.contains(name) } }
     }
 
@@ -123,6 +128,45 @@ final class LiveTVModel: ObservableObject {
             }
         }
     }
+
+    // MARK: Guide
+
+    /// The saved guide at once, then a new one when it's a few hours old or for other channels.
+    private func loadGuide() {
+        let all = lineup.channels
+        guard !all.isEmpty, guideLoader == nil else { return }
+        let isCurrent = guide.channels == all.count && Date().timeIntervalSince(guide.fetchedAt) < 6 * 3600
+        // A failure waits a few minutes before it's tried again.
+        guard !isCurrent, guideTriedAt.map({ Date().timeIntervalSince($0) > 300 }) ?? true else { return }
+        let needsSaved = guide.programs.isEmpty
+        guideLoader = Task { [weak self] in
+            var isFresh = false
+            if needsSaved, let saved = await Task.detached(operation: { LiveGuideService.cached() }).value {
+                self?.guide = saved
+                isFresh = saved.channels == all.count && Date().timeIntervalSince(saved.fetchedAt) < 6 * 3600
+            }
+            if !isFresh {
+                self?.guideTriedAt = Date()
+                let fetched = await Task.detached(priority: .utility) { await LiveGuideService.fetch(for: all) }.value
+                if let fetched { withAnimation(Theme.Motion.content) { self?.guide = fetched } }
+            }
+            self?.guideLoader = nil
+        }
+    }
+
+    func program(on channel: LiveChannel, at now: Date = Date()) -> LiveProgram? { guide.program(on: channel.id, at: now) }
+
+    /// The guide's rows: favorites first, and nothing that has nothing to play.
+    func guideChannels(in category: String?) -> [LiveChannel] {
+        if category == Self.favoritesName { return favorites }
+        let playable = channels.filter { !empty.contains($0.id) && (category == nil || $0.categories.contains(category!)) }
+        return playable.filter { isFavorite($0) } + playable.filter { !isFavorite($0) }
+    }
+
+    static let favoritesName = "Favorites"
+
+    /// What the filter above the guide offers.
+    var guideCategories: [String] { (favorites.isEmpty ? [] : [Self.favoritesName]) + categories }
 
     // MARK: Channels
 
