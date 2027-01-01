@@ -167,4 +167,80 @@ final class LiveTVTests: XCTestCase {
         state.toggleFavorite(channel("3", "C3"))
         XCTAssertFalse(state.isFavorite("3"))
     }
+
+    // MARK: Guide
+
+    private let guideXML = """
+    <?xml version="1.0"?><tv>
+    <channel id="cnn.w"><display-name>CNN HD (Pacific)</display-name></channel>
+    <channel id="cnn"><display-name lang="en">CNN HD</display-name></channel>
+    <channel id="ae"><display-name>A&amp;E HD</display-name></channel>
+    <channel id="abc"><display-name>ABC</display-name></channel>
+    <programme start="20261231200000 -0500" stop="20261231210000 -0500" channel="cnn"><title lang="en">Live: News &amp; Views</title><desc>What&apos;s on.</desc><icon src="http://a/b.jpg?w=1&amp;h=2" /></programme>
+    <programme start="20270101020000 +0000" stop="20270101030000 +0000" channel="cnn"><title>Later</title></programme>
+    <programme start="20270101013000 +0000" stop="20270101023000 +0000" channel="cnn"><title>Overlaps</title></programme>
+    <programme start="20270101010000 +0000" stop="20270101020000 +0000" channel="cnn.w"><title>Wrong coast</title></programme>
+    <programme start="20270105010000 +0000" stop="20270105020000 +0000" channel="cnn"><title>Too far ahead</title></programme>
+    <programme start="20270101010000 +0000" stop="20270101020000 +0000" channel="ae"><title>Café</title></programme>
+    <programme start="20270101010000 +0000" stop="20270101020000 +0000" channel="abc"><title>Network show</title></programme>
+    </tv>
+    """
+
+    private func read(_ size: Int) -> [String: [LiveProgram]] {
+        let from = Date(timeIntervalSince1970: 1_798_765_200)   // 2027-01-01 01:00 UTC
+        let reader = XMLTVReader(channels: [channel("1", "CNN"), channel("2", "A&E"), channel("3", "ABC")],
+                                 from: from, to: from.addingTimeInterval(86_400))
+        let bytes = Array(guideXML.utf8)
+        for start in stride(from: 0, to: bytes.count, by: size) { reader.read(bytes[start..<min(start + size, bytes.count)]) }
+        return reader.finish()
+    }
+
+    func testGuideReadsTheRightChannelsAndHours() {
+        let guide = read(100_000)
+        XCTAssertEqual(guide["1"]?.map(\.title), ["News & Views", "Later"])
+        XCTAssertEqual(guide["1"]?.first?.summary, "What's on.")
+        XCTAssertEqual(guide["1"]?.first?.image?.absoluteString, "http://a/b.jpg?w=1&h=2")
+        XCTAssertEqual(guide["1"]?.first?.isLive, true)
+        XCTAssertEqual(guide["1"]?.first?.start, Date(timeIntervalSince1970: 1_798_765_200))
+        XCTAssertEqual(guide["2"]?.map(\.title), ["Café"])
+        XCTAssertNil(guide["3"])   // a network's schedule isn't what a local station's feed shows
+    }
+
+    func testGuideReadsTheSameInPiecesOfAnySize() {
+        for size in [1, 7, 64, 333] { XCTAssertEqual(read(size), read(100_000), "pieces of \(size)") }
+    }
+
+    func testGuideNames() {
+        for (ours, theirs) in [("The Weather Channel", "The Weather Channel HD"), ("HBO 2", "HBO2 HD"), ("USA Network", "USA Network HD"),
+                               ("MTV", "MTV - Music Television HD"), ("HGTV", "Home and Garden Television HD"), ("AWE", "AWE A Wealth of Entertainment HD"),
+                               ("Crime + Investigation", "Crime and Investigation Network HD"), ("C-SPAN 1", "CSPAN"),
+                               ("Showtime", "Paramount+ with Showtime HD"), ("Oprah Winfrey Network (OWN)", "Oprah Winfrey Network HD")] {
+            XCTAssertEqual(GuideMatch.key(ours), GuideMatch.key(theirs), ours)
+        }
+        XCTAssertNotEqual(GuideMatch.key("Fox News"), GuideMatch.key("Fox"))
+        XCTAssertNotEqual(GuideMatch.key("ESPN"), GuideMatch.key("ESPN 2"))
+    }
+
+    func testGuideOrder() {
+        let names = GuideMatch.ordered([channel("1", "ABC"), channel("2", "Buzzr"), channel("3", "CNN"), channel("4", "ESPN"), channel("5", "AWE")]).map(\.name)
+        XCTAssertEqual(names, ["ESPN", "CNN", "Buzzr", "AWE", "ABC"])
+    }
+
+    func testGzipHeader() {
+        let plain = Data([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3]) + Data(repeating: 9, count: 20)
+        XCTAssertEqual(LiveGuideService.gzipBody(plain), 10)
+        let named = Data([0x1f, 0x8b, 8, 8, 0, 0, 0, 0, 0, 3, 65, 66, 0]) + Data(repeating: 9, count: 20)
+        XCTAssertEqual(LiveGuideService.gzipBody(named), 13)
+        XCTAssertNil(LiveGuideService.gzipBody(Data("<html>not a guide</html>".utf8)))
+    }
+
+    func testGuideRowsHaveNoHoles() {
+        let from = Date(timeIntervalSince1970: 1_798_765_200)
+        let guide = LiveGuide(programs: read(100_000))
+        let row = guide.row("1", from: from.addingTimeInterval(1800), to: from.addingTimeInterval(4 * 3600))
+        XCTAssertEqual(row.map { $0.program?.title }, ["News & Views", "Later", nil])
+        XCTAssertEqual(row.first?.start, from.addingTimeInterval(1800))
+        for (a, b) in zip(row, row.dropFirst()) { XCTAssertEqual(a.end, b.start) }
+        XCTAssertEqual(guide.row("nothing", from: from, to: from.addingTimeInterval(60)).count, 1)
+    }
 }

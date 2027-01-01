@@ -4,83 +4,63 @@ import EncoreKit
 enum LiveMetrics {
     #if os(tvOS)
     static let cardWidth: CGFloat = 330
-    static let gridMinimum: CGFloat = 300
     static let rowTile: CGFloat = 132
     #elseif os(macOS)
     static let cardWidth: CGFloat = 212
-    static let gridMinimum: CGFloat = 190
     static let rowTile: CGFloat = 84
     #else
     static let cardWidth: CGFloat = 164
-    static let gridMinimum: CGFloat = 150
     static let rowTile: CGFloat = 84
     #endif
 }
 
-/// Live TV: favorites and recents, then a shelf per category, or one category as a grid. One press on a
-/// channel and it's on; there's no page in between.
+/// Live TV: the guide. What's on every channel, now and next; one press and it's on.
 struct LiveTVView: View {
     @EnvironmentObject private var app: AppModel
     @EnvironmentObject private var live: LiveTVModel
+    @EnvironmentObject private var playback: PlaybackCenter
     @State private var category: String?
     #if os(iOS)
     @State private var query = ""
+    @Environment(\.horizontalSizeClass) private var width
     #endif
 
     var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            LazyVStack(alignment: .leading, spacing: Theme.Metrics.shelfSpacing) {
-                if live.channels.isEmpty {
-                    emptyPage
-                } else if let found {
-                    if found.isEmpty {
-                        ContentUnavailableView.search.frame(maxWidth: .infinity).padding(.top, 60)
-                    } else {
-                        ChannelGrid(channels: found)
-                    }
-                } else {
-                    if live.categories.count > 1 { CategoryBar(categories: live.categories, selection: $category) }
-                    if let category, live.categories.contains(category) {
-                        ChannelGrid(channels: live.channels(in: category))
-                            .id(category)
-                            .transition(.opacity)
-                    } else {
-                        shelves
-                    }
-                }
+        content
+            .onAppear { live.refresh() }
+            #if os(iOS)
+            .searchable(text: $query, prompt: "Channels")
+            #endif
+            .pageTitle("Live TV")
+    }
+
+    @ViewBuilder private var content: some View {
+        if live.channels.isEmpty {
+            ScrollView { emptyPage.padding(.vertical, 24) }
+        } else {
+            #if os(iOS)
+            if width == .compact {
+                GuideList(channels: shown, category: $category, showsFilter: !isSearching) { playback.watch($0) }
+                    .refreshable { live.refresh(force: true) }
+            } else {
+                GuideBoard(channels: shown, category: $category, showsFilter: !isSearching) { playback.watch($0) }
             }
-            .padding(.vertical, 24)
+            #else
+            GuideBoard(channels: shown, category: $category) { playback.watch($0) }
+            #endif
         }
-        .scrollClipDisabled()
-        .refreshable { live.refresh(force: true) }
-        .onAppear { live.refresh() }
+    }
+
+    private var shown: [LiveChannel] {
         #if os(iOS)
-        .searchable(text: $query, prompt: "Channels")
+        if isSearching { return live.search(query) }
         #endif
-        .pageTitle("Live TV")
+        return live.guideChannels(in: category.flatMap { live.guideCategories.contains($0) ? $0 : nil })
     }
 
-    private var found: [LiveChannel]? {
-        #if os(iOS)
-        return query.trimmingCharacters(in: .whitespaces).isEmpty ? nil : live.search(query)
-        #else
-        return nil
-        #endif
-    }
-
-    @ViewBuilder private var shelves: some View {
-        shelf("Favorites", live.favorites)
-        shelf("Recently Watched", live.recents)
-        ForEach(live.categories, id: \.self) { name in
-            shelf(name, live.channels(in: name))
-        }
-    }
-
-    @ViewBuilder private func shelf(_ title: String, _ channels: [LiveChannel]) -> some View {
-        if !channels.isEmpty {
-            Shelf(title: title, items: channels) { ChannelCard(channel: $0).frame(width: LiveMetrics.cardWidth) }
-        }
-    }
+    #if os(iOS)
+    private var isSearching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+    #endif
 
     @ViewBuilder private var emptyPage: some View {
         if live.failed {
@@ -92,8 +72,7 @@ struct LiveTVView: View {
             .frame(maxWidth: .infinity)
             .padding(.top, 60)
         } else if live.isLoading {
-            ShelfPlaceholder(title: "Channels", landscape: true)
-            ShelfPlaceholder(title: "More Channels", landscape: true)
+            ProgressView().frame(maxWidth: .infinity).padding(.top, 160)
         } else {
             ContentUnavailableView("No Channels", systemImage: "play.tv",
                                    description: Text(app.activeProfile?.isKids == true
@@ -130,19 +109,6 @@ struct CategoryBar: View {
         Button(title) { withAnimation(Theme.Motion.content) { selection = value } }
             .pillButtonStyle(.tab(selected: selection == value))
             .accessibilityAddTraits(selection == value ? .isSelected : [])
-    }
-}
-
-private struct ChannelGrid: View {
-    let channels: [LiveChannel]
-
-    var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: LiveMetrics.gridMinimum), spacing: Theme.Metrics.itemSpacing, alignment: .top)],
-                  alignment: .leading, spacing: Theme.Metrics.itemSpacing) {
-            ForEach(channels) { ChannelCard(channel: $0) }
-        }
-        .padding(.horizontal, Theme.Metrics.edge)
-        .tvFocusSection()
     }
 }
 
@@ -183,8 +149,8 @@ struct ChannelCard: View {
                     .font(Theme.Fonts.cardTitle)
                     .foregroundStyle(Theme.Colors.secondary)
                     .lineLimit(1)
-                if isEmpty {
-                    Text("Not on right now")
+                if let line = isEmpty ? "Not on right now" : live.program(on: channel)?.title {
+                    Text(line)
                         .font(Theme.Fonts.cardSubtitle)
                         .foregroundStyle(Theme.Colors.tertiary)
                         .lineLimit(1)

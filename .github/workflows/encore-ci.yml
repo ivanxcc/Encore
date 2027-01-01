@@ -40,7 +40,7 @@ jobs:
 
   apps:
     if: ${{ !inputs.test_build }}
-    runs-on: macos-15
+    runs-on: macos-15-intel   # Apple silicon runners can wait for hours
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -62,7 +62,13 @@ jobs:
           sudo xcode-select -s "$XCODE"
           echo "::notice::Building with $(xcodebuild -version | head -1) ($XCODE)"
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          # The ready-made tool, checked: Homebrew can take many minutes on an Intel runner.
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          chmod +x "$RUNNER_TEMP/xcodegen/bin/xcodegen"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
       - name: Generate project
         working-directory: Encore
         run: xcodegen generate
@@ -142,7 +148,7 @@ jobs:
   # downloads on this run. Nothing is published and no installed app is offered it.
   test-build:
     if: ${{ inputs.test_build }}
-    runs-on: macos-15
+    runs-on: macos-15-intel   # Apple silicon runners can wait for hours
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -158,9 +164,17 @@ jobs:
           XCODE="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | grep -vi beta | sort -V | tail -1)"
           [ -n "$XCODE" ] || XCODE="$(ls -d /Applications/Xcode_16*.app | sort -V | tail -1)"
           sudo xcode-select -s "$XCODE"
+      - name: Install XcodeGen
+        run: |
+          # The ready-made tool, checked: Homebrew can take many minutes on an Intel runner.
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          chmod +x "$RUNNER_TEMP/xcodegen/bin/xcodegen"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
       - name: Generate project
         working-directory: Encore
-        run: brew install xcodegen && xcodegen generate
+        run: xcodegen generate
       - name: Cache Swift packages
         uses: actions/cache@v4
         with:

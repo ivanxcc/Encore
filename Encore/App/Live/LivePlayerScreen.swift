@@ -7,7 +7,7 @@ import AppKit
 
 /// Live TV, full screen.
 ///
-///  - Apple TV: up and down change channel, a click opens the channel list, left or right shows the
+///  - Apple TV: up and down change channel, a click opens the guide over the picture, left or right shows the
 ///    options, and back closes whatever is open, then the player.
 ///  - iPhone and iPad: swipe up or down to change channel (the picture follows the finger), tap for controls.
 ///  - Mac: the arrow keys change channel; the pointer brings up the controls.
@@ -59,7 +59,11 @@ struct LivePlayerScreen: View {
             #endif
             if session.isBuffering { ProgressView().tint(.white).scaleEffect(1.5).allowsHitTesting(false) }
             chrome
-            #if !os(iOS)
+            #if os(tvOS)
+            if showsList {
+                guidePanel.transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            #elseif os(macOS)
             if showsList {
                 channelPanel
                     .transition(.move(edge: .leading).combined(with: .opacity))
@@ -294,11 +298,12 @@ struct LivePlayerScreen: View {
                     .frame(width: LiveMetrics.rowTile * 1.25)
                     .clipShape(RoundedRectangle(cornerRadius: Theme.Metrics.cornerRadius, style: .continuous))
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(session.channel.name).font(LiveType.name).lineLimit(1)
+                    Text(program?.title ?? session.channel.name).font(LiveType.name).lineLimit(1)
                     HStack(spacing: 10) {
                         LiveBadge(paused: session.isPaused)
                         Text(details).font(Theme.Fonts.meta).foregroundStyle(Theme.Colors.secondary).lineLimit(1)
                     }
+                    if let program { GuideProgress(program: program).frame(maxWidth: 420).padding(.top, 4) }
                 }
                 .id(session.channel.id)
                 .transition(.opacity)
@@ -319,14 +324,17 @@ struct LivePlayerScreen: View {
         .allowsHitTesting(showsControls)
     }
 
+    private var program: LiveProgram? { live.program(on: session.channel) }
+
     private var details: String {
-        [session.channel.categories.first, session.quality].compactMap { $0 }.joined(separator: " · ")
+        [program == nil ? session.channel.categories.first : session.channel.name,
+         program.map { GuideTime.range($0) }, session.quality].compactMap { $0 }.joined(separator: " · ")
     }
 
     #if os(tvOS)
     private var options: some View {
         HStack(spacing: 20) {
-            Button { openList() } label: { Label("Channels", systemImage: "list.bullet") }
+            Button { openList() } label: { Label("Guide", systemImage: "list.bullet") }
                 .pillButtonStyle(.secondary)
                 .focused($focus, equals: .control(0))
             Button { live.toggleFavorite(session.channel) } label: {
@@ -419,7 +427,27 @@ struct LivePlayerScreen: View {
     }
     #endif
 
-    #if !os(iOS)
+    #if os(tvOS)
+    /// The guide over the picture, which keeps playing above it.
+    private var guidePanel: some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            GuideBoard(channels: live.guideChannels(in: nil), category: .constant(nil), showsFilter: false,
+                       playing: session.channel.id) { channel in
+                session.change(to: channel)
+                closeList()
+            }
+            .frame(height: 760)
+        }
+        .background {
+            LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black.opacity(0.82), location: 0.42),
+                                   .init(color: .black.opacity(0.94), location: 1)], startPoint: .top, endPoint: .bottom)
+        }
+        .ignoresSafeArea()
+    }
+    #endif
+
+    #if os(macOS)
     private var channelPanel: some View {
         ChannelList(session: session) { closeList() }
             .frame(width: panelWidth)
@@ -432,21 +460,8 @@ struct LivePlayerScreen: View {
             .ignoresSafeArea()
     }
 
-    private var panelWidth: CGFloat {
-        #if os(tvOS)
-        return 720
-        #else
-        return 380
-        #endif
-    }
-
-    private var panelMargin: CGFloat {
-        #if os(tvOS)
-        return 40
-        #else
-        return 14
-        #endif
-    }
+    private var panelWidth: CGFloat { 380 }
+    private var panelMargin: CGFloat { 14 }
     #endif
 }
 
@@ -557,6 +572,7 @@ struct ChannelList: View {
                                 close()
                             } label: {
                                 ChannelRow(channel: channel, isOn: channel.id == session.channel.id,
+                                           program: live.program(on: channel)?.title,
                                            isEmpty: live.empty.contains(channel.id), isFavorite: live.isFavorite(channel))
                             }
                             .buttonStyle(ChannelRowStyle())
@@ -600,6 +616,7 @@ struct ChannelList: View {
 private struct ChannelRow: View {
     let channel: LiveChannel
     let isOn: Bool
+    let program: String?
     let isEmpty: Bool
     let isFavorite: Bool
 
@@ -610,7 +627,7 @@ private struct ChannelRow: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 Text(channel.name).font(LiveType.row).lineLimit(1)
-                Text(isEmpty ? "Not on right now" : channel.categories.first ?? "")
+                Text(isEmpty ? "Not on right now" : program ?? channel.categories.first ?? "")
                     .font(Theme.Fonts.cardSubtitle)
                     .opacity(0.6)
                     .lineLimit(1)
@@ -694,7 +711,7 @@ private struct RemoteHints: View {
     var body: some View {
         HStack(spacing: 28) {
             Label("Change Channel", systemImage: "chevron.up.chevron.down")
-            Label("Click for Channels", systemImage: "list.bullet")
+            Label("Click for Guide", systemImage: "list.bullet")
             Label("Options", systemImage: "chevron.left.chevron.right")
         }
         .font(Theme.Fonts.meta)

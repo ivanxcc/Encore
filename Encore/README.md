@@ -57,6 +57,11 @@ worked last time goes first, then the add-on's own order (not the sharpest label
 right region first). A silent feed is left after 6 seconds, at most 6 feeds are tried, and one that drops
 while playing is reconnected once before moving on. `App/Live/` is the page and the player.
 
+The page is a guide: channels down the side, time across the top. The programs come from a public XMLTV file
+(`LiveGuideService`), downloaded about every six hours and matched to the add-on's channels by name on the
+device. ABC, CBS, NBC, Fox, PBS and The CW are left out on purpose: free feeds under those names are mostly
+local stations' own streams, so the network's schedule would be wrong for them.
+
 To try a branch on real devices before it goes to beta: Actions › Encore › Run workflow, choose the branch
 and tick "test build". The apps are downloads on that run; nothing is released.
 
