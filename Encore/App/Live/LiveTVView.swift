@@ -31,7 +31,10 @@ struct LiveTVView: View {
             #if os(iOS)
             .searchable(text: $query, prompt: "Channels")
             #endif
+            #if !os(tvOS)
+            // On Apple TV the section's own label is enough, and the guide needs the room.
             .pageTitle("Live TV")
+            #endif
     }
 
     @ViewBuilder private var content: some View {
