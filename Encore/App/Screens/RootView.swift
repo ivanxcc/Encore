@@ -12,6 +12,7 @@ enum Route: Hashable {
 struct RootView: View {
     @EnvironmentObject private var app: AppModel
     @EnvironmentObject private var playback: PlaybackCenter
+    @StateObject private var live = LiveTVModel()
     @State private var tab: AppTab = .home
     #if os(macOS)
     @State private var sidebarOpen = false
@@ -20,13 +21,14 @@ struct RootView: View {
     @State private var windowButtons = MacWindowButtons()
     @FocusState private var searchFocused: Bool
     @StateObject private var homeNav = MacNavigator()
+    @StateObject private var liveNav = MacNavigator()
     @StateObject private var searchNav = MacNavigator()
     @StateObject private var libraryNav = MacNavigator()
     @StateObject private var downloadsNav = MacNavigator()
     @StateObject private var settingsNav = MacNavigator()
     #endif
 
-    enum AppTab: Hashable { case home, search, library, downloads, settings }
+    enum AppTab: Hashable { case home, live, search, library, downloads, settings }
 
     var body: some View {
         ZStack {
@@ -51,7 +53,22 @@ struct RootView: View {
         #if os(macOS)
         // Encore draws its own controls over the artwork, lined up with the window buttons, as Safari
         // does. While a video plays the window is all picture.
-        .background(WindowChromeController(hidden: playback.request != nil, buttons: $windowButtons))
+        .background(WindowChromeController(hidden: playback.isPresenting, buttons: $windowButtons))
+        #endif
+        .task(id: LiveTVModel.Source(app)) { live.load(using: app) }
+        .onChange(of: hasLiveTV) { _, has in if !has, tab == .live { tab = .home } }
+        .environmentObject(live)
+    }
+
+    /// The Live TV section is there once an add-on with live channels is installed.
+    private var hasLiveTV: Bool { !AddonService.liveCatalogs(from: app.settings.addons).isEmpty }
+
+    /// An iPhone's tab bar holds five; with Live TV among them, Downloads moves into Library.
+    private var showsDownloadsTab: Bool {
+        #if os(iOS)
+        return !(hasLiveTV && UIDevice.current.userInterfaceIdiom == .phone)
+        #else
+        return true
         #endif
     }
 
@@ -73,6 +90,7 @@ struct RootView: View {
             // Every section keeps its own navigation while another is showing, like tabs.
             ZStack {
                 section(.home, homeNav) { HomeView() }
+                if hasLiveTV { section(.live, liveNav) { LiveTVView() } }
                 section(.search, searchNav) { SearchView(query: $searchQuery) }
                 section(.library, libraryNav) { LibraryView() }
                 section(.downloads, downloadsNav) { DownloadsView() }
@@ -89,7 +107,7 @@ struct RootView: View {
                 .contentShape(Rectangle())
                 .onTapGesture { setSidebar(false) }
                 .allowsHitTesting(sidebarOpen)
-            MacSidebar(selection: tab, headerHeight: controlsBottom) { select($0) }
+            MacSidebar(selection: tab, hasLiveTV: hasLiveTV, headerHeight: controlsBottom) { select($0) }
                 .offset(x: sidebarOpen ? 0 : -290)
                 .opacity(sidebarOpen ? 1 : 0)
                 .allowsHitTesting(sidebarOpen)
@@ -99,13 +117,13 @@ struct RootView: View {
             controls
                 .padding(.leading, windowButtons.fullScreen ? 20 : windowButtons.trailing + 16)
                 .padding(.top, windowButtons.fullScreen ? 12 : max(4, windowButtons.midY - ChromeButton.size / 2))
-                .opacity(playback.request == nil ? 1 : 0)
+                .opacity(playback.isPresenting ? 0 : 1)
         }
         .ignoresSafeArea(edges: .top)
         .animation(.smooth(duration: 0.38), value: searchExpanded)
         .animation(.smooth(duration: 0.3), value: navigator(for: tab).canGoBack)
         .onChange(of: app.household.id) { _, _ in
-            for navigator in [homeNav, searchNav, libraryNav, downloadsNav, settingsNav] { navigator.reset() }
+            for navigator in [homeNav, liveNav, searchNav, libraryNav, downloadsNav, settingsNav] { navigator.reset() }
         }
         .onChange(of: searchQuery) { _, query in
             if !query.isEmpty, tab != .search { tab = .search }
@@ -212,6 +230,7 @@ struct RootView: View {
     private func navigator(for which: AppTab) -> MacNavigator {
         switch which {
         case .home: homeNav
+        case .live: liveNav
         case .search: searchNav
         case .library: libraryNav
         case .downloads: downloadsNav
@@ -235,16 +254,23 @@ struct RootView: View {
             Tab("Home", systemImage: "house", value: AppTab.home) {
                 NavigationStack { HomeView().withRoutes() }
             }
+            if hasLiveTV {
+                Tab("Live TV", systemImage: "play.tv", value: AppTab.live) {
+                    NavigationStack { LiveTVView().withRoutes() }
+                }
+            }
             Tab("Search", systemImage: "magnifyingglass", value: AppTab.search) {
                 NavigationStack { SearchView().withRoutes() }
             }
             Tab("Library", systemImage: "rectangle.stack", value: AppTab.library) {
-                NavigationStack { LibraryView().withRoutes() }
+                NavigationStack { LibraryView(linksToDownloads: !showsDownloadsTab).withRoutes() }
             }
             #if !os(tvOS)
             // Offline viewing: not on Apple TV, which streams.
-            Tab("Downloads", systemImage: "arrow.down.circle", value: AppTab.downloads) {
-                NavigationStack { DownloadsView().withRoutes() }
+            if showsDownloadsTab {
+                Tab("Downloads", systemImage: "arrow.down.circle", value: AppTab.downloads) {
+                    NavigationStack { DownloadsView().withRoutes() }
+                }
             }
             #endif
             Tab("Settings", systemImage: "gearshape", value: AppTab.settings) {
@@ -423,6 +449,7 @@ private struct ChromeButton: View {
 /// The Mac sidebar: a floating glass panel over the page, with the sections and who's watching.
 private struct MacSidebar: View {
     let selection: RootView.AppTab
+    let hasLiveTV: Bool
     /// The window buttons and the sidebar button sit in the panel's header, above the sections.
     let headerHeight: CGFloat
     let select: (RootView.AppTab) -> Void
@@ -430,6 +457,7 @@ private struct MacSidebar: View {
 
     private let items: [(RootView.AppTab, String, String)] = [
         (.home, "Home", "house"),
+        (.live, "Live TV", "play.tv"),
         (.search, "Search", "magnifyingglass"),
         (.library, "Library", "rectangle.stack"),
         (.downloads, "Downloads", "arrow.down.circle"),
@@ -438,7 +466,7 @@ private struct MacSidebar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            ForEach(items, id: \.0) { item in
+            ForEach(items.filter { $0.0 != .live || hasLiveTV }, id: \.0) { item in
                 SidebarRow(title: item.1, systemImage: item.2, selected: selection == item.0) { select(item.0) }
             }
             Spacer()

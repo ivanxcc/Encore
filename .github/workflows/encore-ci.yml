@@ -12,6 +12,11 @@ on:
   pull_request:
     paths: ["Encore/**", "!Encore/Cloud/**", "!Encore/Relay/**", "!Encore/Web/**", ".github/workflows/encore-ci.yml"]
   workflow_dispatch:
+    inputs:
+      test_build:
+        description: "Build installable apps from this branch (iPhone/iPad and Apple TV IPAs, Mac app) as downloads on the run, without releasing them"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -23,6 +28,7 @@ concurrency:
 
 jobs:
   engine:
+    if: ${{ !inputs.test_build }}
     runs-on: ubuntu-24.04
     container: swift:6.1-noble
     timeout-minutes: 15
@@ -33,6 +39,7 @@ jobs:
         run: swift test
 
   apps:
+    if: ${{ !inputs.test_build }}
     runs-on: macos-15
     timeout-minutes: 60
     strategy:
@@ -130,3 +137,68 @@ jobs:
         with:
           name: Encore-macOS-universal
           path: Encore/Encore-macOS.zip
+
+  # A branch to try on real devices before it goes to beta: the same builds a release makes, kept as
+  # downloads on this run. Nothing is published and no installed app is offered it.
+  test-build:
+    if: ${{ inputs.test_build }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: iOS, destination: generic/platform=iOS, products: Release-iphoneos }
+          - { platform: tvOS, destination: generic/platform=tvOS, products: Release-appletvos }
+          - { platform: macOS, destination: generic/platform=macOS, products: Release }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: |
+          XCODE="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | grep -vi beta | sort -V | tail -1)"
+          [ -n "$XCODE" ] || XCODE="$(ls -d /Applications/Xcode_16*.app | sort -V | tail -1)"
+          sudo xcode-select -s "$XCODE"
+      - name: Generate project
+        working-directory: Encore
+        run: brew install xcodegen && xcodegen generate
+      - name: Cache Swift packages
+        uses: actions/cache@v4
+        with:
+          path: Encore/build/SourcePackages
+          key: spm-${{ github.repository }}-${{ runner.os }}-${{ hashFiles('Encore/project.yml') }}
+      - name: Build and package
+        working-directory: Encore
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLATFORM: ${{ matrix.platform }}
+          DESTINATION: ${{ matrix.destination }}
+          PRODUCTS: ${{ matrix.products }}
+          REPOSITORY: ${{ github.repository }}
+          CLOUD_URL: ${{ vars.ENCORE_CLOUD_URL }}
+        run: |
+          set -euo pipefail
+          # Numbered as the newest beta, so the Mac app isn't offered that beta over this build, but is
+          # offered the next one.
+          BUILD="$(gh release list -R "$REPOSITORY" -L 50 --json tagName -q '.[].tagName' | sed -nE 's/^v.*-beta\.([0-9]+)$/\1/p' | sort -n | tail -1)"
+          EXTRA=()
+          if [ "$PLATFORM" = "macOS" ]; then EXTRA=(ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO); fi
+          xcodebuild -project Encore.xcodeproj -scheme "Encore-$PLATFORM" -configuration Release -destination "$DESTINATION" \
+            -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
+            -skipPackagePluginValidation -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION="${BUILD:-1}" ENCORE_REPOSITORY="$REPOSITORY" ENCORE_CLOUD_URL="$CLOUD_URL" ENCORE_CHANNEL=beta \
+            ${EXTRA[@]+"${EXTRA[@]}"} -quiet build 2>&1 | tee build.log || { grep -E "error:" build.log | sort -u | head -30 | sed 's/^/::error::/'; exit 1; }
+          APP="build/Build/Products/$PRODUCTS/Encore.app"
+          mkdir -p out
+          if [ "$PLATFORM" = "macOS" ]; then
+            codesign --force --deep --sign - "$APP"
+            ditto -c -k --keepParent "$APP" out/Encore-macOS-test.zip
+          else
+            mkdir Payload && cp -R "$APP" Payload/
+            zip -qry "out/Encore-$PLATFORM-test.ipa" Payload
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Encore-${{ matrix.platform }}-test
+          path: Encore/out/*
+          retention-days: 30

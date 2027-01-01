@@ -24,6 +24,15 @@ final class NativeEngine: PlayerEngine {
     var artworkURL: URL?
     /// The show's name under an episode title.
     var subtitle: String?
+    /// A live channel: starts as soon as it can instead of filling a long buffer, and leaves Now Playing
+    /// to `LiveNowPlaying`, which also takes the channel up and down commands.
+    var isLive = false
+    /// The last failure was the server refusing or not answering, rather than something that can't be decoded.
+    private(set) var lastFailureWasNetwork = false
+    /// Something has arrived, even if it isn't enough to start yet.
+    var hasData: Bool { player.currentItem?.loadedTimeRanges.isEmpty == false }
+    /// The picture's height in pixels, once known.
+    var pictureHeight: Int { Int(player.currentItem?.presentationSize.height ?? 0) }
 
     #if os(iOS)
     /// Publishes this player to the Lock Screen and Control Center, and routes their commands to it. On
@@ -54,7 +63,7 @@ final class NativeEngine: PlayerEngine {
         let item = AVPlayerItem(asset: AVURLAsset(url: source.url, options: options))
         // A long buffer ahead (the system decides how far by default, which is short for a high-bitrate
         // file over a single connection): peaks and slow moments at the host are ridden out.
-        item.preferredForwardBufferDuration = 90
+        item.preferredForwardBufferDuration = isLive ? 0 : 90
         #if os(iOS) || os(tvOS)
         let title = AVMutableMetadataItem()
         title.identifier = .commonIdentifierTitle
@@ -87,12 +96,14 @@ final class NativeEngine: PlayerEngine {
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             let status = item.status
             let message = item.error?.localizedDescription
+            let network = Self.isNetworkFailure(item.error)
             Task { @MainActor in
                 guard let self else { return }
                 switch status {
                 case .readyToPlay:
                     if startAt > 1 { self.player.seek(to: CMTime(seconds: startAt, preferredTimescale: 600)) }
                 case .failed:
+                    self.lastFailureWasNetwork = network
                     self.onEvent?(.failed(message ?? "This source can't be played."))
                 default:
                     break
@@ -134,7 +145,7 @@ final class NativeEngine: PlayerEngine {
         player.replaceCurrentItem(with: item)
         player.play()
         #if os(iOS)
-        nowPlayingSession.becomeActiveIfPossible { _ in }
+        if !isLive { nowPlayingSession.becomeActiveIfPossible { _ in } }
         #endif
     }
 
@@ -148,6 +159,19 @@ final class NativeEngine: PlayerEngine {
         teardownObservers()
         player.pause()
         player.replaceCurrentItem(with: nil)
+    }
+
+    /// A refusal or no answer, as opposed to video this player can't decode. AVFoundation wraps the cause,
+    /// so the chain is followed: URL errors, and CoreMedia's own codes for HTTP errors and missing files.
+    nonisolated private static func isNetworkFailure(_ error: Error?) -> Bool {
+        var next = error as NSError?
+        while let current = next {
+            if current.domain == NSURLErrorDomain { return true }
+            if current.domain == "CoreMediaErrorDomain",
+               [-12937, -12938, -12660, -12661, -12663, -12666, -12889].contains(current.code) { return true }
+            next = current.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
     }
 
     private func teardownObservers() {

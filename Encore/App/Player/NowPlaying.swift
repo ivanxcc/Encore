@@ -175,7 +175,7 @@ final class NowPlayingController {
     // MARK: Artwork
 
     /// Built outside the main actor: the system calls the image handler from its own queue.
-    nonisolated private static func artwork(_ image: CGImage) -> MPMediaItemArtwork {
+    nonisolated static func artwork(_ image: CGImage) -> MPMediaItemArtwork {
         #if os(macOS)
         let platformImage = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
         #else

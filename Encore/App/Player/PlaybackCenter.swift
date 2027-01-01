@@ -20,10 +20,24 @@ struct PlaybackRequest: Identifiable {
     }
 }
 
+/// The live channel to open the player on.
+struct LiveRequest: Identifiable {
+    let id = UUID()
+    let channel: LiveChannel
+}
+
 /// Owns the one playback that can be on screen. Screens call `play` / `resume`; the root presents.
 @MainActor
 final class PlaybackCenter: ObservableObject {
     @Published var request: PlaybackRequest?
+    /// A live channel on screen (never at the same time as `request`).
+    @Published var live: LiveRequest?
+    var isPresenting: Bool { request != nil || live != nil }
+
+    func watch(_ channel: LiveChannel) {
+        guard !isPresenting else { return }
+        live = LiveRequest(channel: channel)
+    }
 
     /// - Parameter afterDismissal: true when called from a sheet that is closing. iOS and tvOS refuse to
     ///   present the full-screen player while a sheet is still on screen, so the request waits for it.
@@ -94,11 +108,19 @@ private struct PlayerPresentation: ViewModifier {
                 PlayerScreen(request: request) { center.request = nil }
                     .transition(.opacity)
             }
+            if let live = center.live {
+                LivePlayerScreen(channel: live.channel) { center.live = nil }
+                    .transition(.opacity)
+            }
         }
         .animation(Theme.Motion.content, value: center.request?.id)
+        .animation(Theme.Motion.content, value: center.live?.id)
         #else
         content.fullScreenCover(item: $center.request) { request in
             PlayerScreen(request: request) { center.request = nil }
+        }
+        .fullScreenCover(item: $center.live) { live in
+            LivePlayerScreen(channel: live.channel) { center.live = nil }
         }
         #endif
     }

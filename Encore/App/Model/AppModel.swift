@@ -438,7 +438,8 @@ final class AppModel: ObservableObject {
 
     func continueWatching() -> [ContinueItem] {
         guard let profile = activeProfile else { return [] }
-        return session.continueWatching(for: profile)
+        // A live channel has nowhere to continue from (other Stremio apps may have saved one).
+        return session.continueWatching(for: profile).filter { !AddonService.isLive(type: $0.item.type) }
     }
 
     func myList() -> [StremioLibraryItem] {

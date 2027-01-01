@@ -3,6 +3,8 @@ import EncoreKit
 
 /// The active profile's list: Continue Watching, then everything saved, split into movies and shows.
 struct LibraryView: View {
+    /// On an iPhone with Live TV in the tab bar, Downloads is reached from here.
+    var linksToDownloads = false
     @EnvironmentObject private var app: AppModel
 
     var body: some View {
@@ -28,6 +30,17 @@ struct LibraryView: View {
         }
         .scrollClipDisabled()
         .pageTitle("Library")
+        #if os(iOS)
+        .toolbar {
+            if linksToDownloads {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink { DownloadsView().pushedPage() } label: {
+                        Label("Downloads", systemImage: "arrow.down.circle")
+                    }
+                }
+            }
+        }
+        #endif
     }
 
     @ViewBuilder
