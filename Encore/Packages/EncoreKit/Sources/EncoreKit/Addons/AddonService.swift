@@ -36,10 +36,11 @@ public struct AddonService: Sendable {
 
     // MARK: Catalogs
 
-    /// Rows for Home: every catalog that needs no input, in add-on order.
+    /// Rows for Home: every catalog that needs no input, in add-on order. Live channels have their own
+    /// section instead (see `liveCatalogs`).
     public static func homeCatalogs(from addons: [Addon]) -> [CatalogRef] {
         addons.flatMap { addon in
-            addon.manifest.catalogs.filter { !$0.hasRequiredExtra }.map { CatalogRef(addon: addon, catalog: $0) }
+            addon.manifest.catalogs.filter { !$0.hasRequiredExtra && !isLive(type: $0.type) }.map { CatalogRef(addon: addon, catalog: $0) }
         }
     }
 

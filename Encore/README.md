@@ -48,6 +48,18 @@ source first (cached debrid and direct links beat torrents that still need peers
 for MP4/HLS with libmpv as the same-URL fallback, libmpv directly for MKV, and at most three sources.
 A dead title ends on a clear message in about a minute instead of retrying forever.
 
+## Live TV
+
+Any Stremio add-on with a `tv` catalog (and streams for it) gives Encore a Live TV section; without one
+the section isn't there. Encore ships no channels of its own. `LiveTV/` in EncoreKit holds what can be
+tested: reading the line-up, and `LiveTuner`, which decides what to try and in what order. The feed that
+worked last time goes first, then the add-on's own order (not the sharpest label: live add-ons put the
+right region first). A silent feed is left after 6 seconds, at most 6 feeds are tried, and one that drops
+while playing is reconnected once before moving on. `App/Live/` is the page and the player.
+
+To try a branch on real devices before it goes to beta: Actions › Encore › Run workflow, choose the branch
+and tick "test build". The apps are downloads on that run; nothing is released.
+
 ## Torrents
 
 Torrent sources play through a Stremio streaming server (Stremio Service on a Mac, PC, or NAS). Set its

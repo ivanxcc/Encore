@@ -6,6 +6,7 @@ struct SearchView: View {
     /// The Mac's floating search field drives this page; elsewhere the page has its own search field.
     var externalQuery: Binding<String>?
     @EnvironmentObject private var app: AppModel
+    @EnvironmentObject private var live: LiveTVModel
     @State private var ownQuery = ""
     @State private var results: [(CatalogRef, [MetaPreview])] = []
     @State private var searching = false
@@ -21,14 +22,19 @@ struct SearchView: View {
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             LazyVStack(alignment: .leading, spacing: Theme.Metrics.shelfSpacing) {
-                if results.isEmpty && !searching && showsEmptyState {
+                let channels = live.search(query)
+                if !channels.isEmpty {
+                    // Found on this device, so they're here from the first letter.
+                    Shelf(title: "Channels", items: channels) { ChannelCard(channel: $0).frame(width: LiveMetrics.cardWidth) }
+                }
+                if results.isEmpty && channels.isEmpty && !searching && showsEmptyState {
                     ContentUnavailableView(query.isEmpty ? "Search" : "No Results",
                                            systemImage: "magnifyingglass",
-                                           description: Text(query.isEmpty ? "Find movies and shows across your add-ons." : "Try a different title."))
+                                           description: Text(query.isEmpty ? live.channels.isEmpty ? "Find movies and shows across your add-ons." : "Find movies, shows, and live channels." : "Try a different title."))
                         .padding(.top, 80)
                         .frame(maxWidth: .infinity)
                 }
-                ForEach(results, id: \.0.id) { ref, metas in
+                ForEach(results.filter { !AddonService.isLive(type: $0.0.catalog.type) }, id: \.0.id) { ref, metas in
                     Shelf(title: ref.title, items: metas) { meta in
                         NavigationLink(value: Route.title(meta)) { PosterCardLabel(meta: meta) }
                             .cardLinkStyle()

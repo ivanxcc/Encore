@@ -34,6 +34,11 @@ final class MPVEngine: ObservableObject, PlayerEngine {
     private(set) var measuredBitsPerSecond: Double?
     /// When the viewer last jumped: a pause to refill right after a seek is expected, not a struggle.
     private(set) var lastSeekAt: Date?
+    /// Whether the TV may be switched to the video's own frame rate and range (Apple TV). Not for live
+    /// channels: the screen would go black for a moment on every change of channel.
+    var matchesDisplay = true
+    /// Something has arrived, even if it isn't enough to start yet.
+    var hasData: Bool { (Double(string("demuxer-cache-duration") ?? "") ?? 0) > 0 }
     private var networkTimer: Timer?
     private var retainedSelf: Unmanaged<MPVEngine>?
 
@@ -351,7 +356,7 @@ final class MPVEngine: ObservableObject, PlayerEngine {
     func stop() {
         networkTimer?.invalidate()
         networkTimer = nil
-        DisplayModeMatcher.reset()
+        if matchesDisplay { DisplayModeMatcher.reset() }
         #if os(iOS) || os(tvOS)
         lifecycleTokens.forEach(NotificationCenter.default.removeObserver)
         lifecycleTokens = []
@@ -521,6 +526,7 @@ final class MPVEngine: ObservableObject, PlayerEngine {
         metalLayer.wantsExtendedDynamicRangeContent = outputRange != .sdr
         #endif
         #if os(tvOS)
+        guard matchesDisplay else { return }
         let fps = double("container-fps") > 0 ? double("container-fps") : double("estimated-vf-fps")
         DisplayModeMatcher.request(outputRange, fps: fps,
                                    width: Int(double("video-params/w")), height: Int(double("video-params/h")))
