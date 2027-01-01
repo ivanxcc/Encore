@@ -100,6 +100,8 @@ struct RootView: View {
             }
             if i == 2 { await shot("5-info"); let b = s.channel.name; s.change(by: 1); say("down from \(b) -> \(s.channel.name)"); await wait(6); s.change(by: -1); say("up -> \(s.channel.name)"); await wait(5) }
         }
+        checkAllowsMPV = true
+        if let s = LiveNowPlaying.shared.session, let c = live.channels.first(where: { $0.name == "ESPN" }) { say("mpv pass"); s.change(to: c); await wait(25); say("mpv pass over \(s.phase)") }
         playback.live = nil; await wait(2); say("recents \(live.recents.map(\.name))"); await shot("6-after"); say("DONE")
     }
 

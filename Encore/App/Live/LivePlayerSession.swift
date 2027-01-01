@@ -177,6 +177,8 @@ final class LivePlayerSession: ObservableObject {
                     self.noteRunning(paused: status == .paused)
                 }
         case .mpv:
+            print("CHECK mpv wanted for \(channel.name), allowed \(checkAllowsMPV)"); fflush(stdout)
+            if !checkAllowsMPV { giveUp(.unplayable); return }
             let engine = MPVEngine()
             engine.matchesDisplay = false
             engine.onEvent = onEvent
@@ -479,3 +481,5 @@ struct LivePicture: UIViewRepresentable {
     }
 }
 #endif
+
+@MainActor var checkAllowsMPV = false

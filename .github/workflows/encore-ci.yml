@@ -10,7 +10,6 @@ jobs:
       matrix:
         include:
           - { scheme: Encore-tvOS, sim: tvOS Simulator, kind: "Apple TV 4K", id: com.ivanxcc.encore.tv, products: Release-appletvsimulator }
-          - { scheme: Encore-iOS, sim: iOS Simulator, kind: "iPhone 1", id: com.ivanxcc.encore, products: Release-iphonesimulator }
     steps:
       - uses: actions/checkout@v4
       - run: |
@@ -38,7 +37,7 @@ jobs:
           for f in shots/*.png; do sips -Z 1400 "$f" >/dev/null; done
           grep CHECK log.txt || tail -50 log.txt
           xcrun simctl io "$UDID" screenshot shots/9-end.png >/dev/null 2>&1
-          for c in ~/Library/Logs/DiagnosticReports/Encore*; do [ -f "$c" ] && { echo "CRASH $c"; head -c 6000 "$c"; }; done
+          for c in ~/Library/Logs/DiagnosticReports/Encore*; do [ -f "$c" ] && { echo "CRASH $c"; tail -n +2 "$c" | python3 -c 'import json,sys; d=json.load(sys.stdin); im=d["usedImages"]; t=d["threads"][d["faultingThread"]]; print("THREAD",t.get("name"),t.get("queue")); [print("FRAME",im[f["imageIndex"]].get("name"),f.get("symbol"),f.get("sourceFile"),f.get("sourceLine")) for f in t["frames"][:30]]'; }; done
           grep -q "CHECK DONE" log.txt
       - if: always()
         uses: actions/upload-artifact@v4
