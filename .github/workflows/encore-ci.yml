@@ -142,15 +142,15 @@ jobs:
   # downloads on this run. Nothing is published and no installed app is offered it.
   test-build:
     if: ${{ inputs.test_build }}
-    runs-on: macos-15
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { platform: iOS, destination: generic/platform=iOS, products: Release-iphoneos }
-          - { platform: tvOS, destination: generic/platform=tvOS, products: Release-appletvos }
-          - { platform: macOS, destination: generic/platform=macOS, products: Release }
+          - { runner: macos-26, platform: tvOS, destination: generic/platform=tvOS, products: Release-appletvos }
+          - { runner: macos-15-intel, platform: tvOS, destination: generic/platform=tvOS, products: Release-appletvos }
+          - { runner: macos-14, platform: tvOS, destination: generic/platform=tvOS, products: Release-appletvos }
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode
@@ -186,7 +186,7 @@ jobs:
             -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
             -skipPackagePluginValidation -skipMacroValidation \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            CURRENT_PROJECT_VERSION="${BUILD:-1}" ENCORE_REPOSITORY="$REPOSITORY" ENCORE_CLOUD_URL="$CLOUD_URL" ENCORE_CHANNEL=beta \
+            CURRENT_PROJECT_VERSION="35" ENCORE_REPOSITORY="$REPOSITORY" ENCORE_CLOUD_URL="$CLOUD_URL" ENCORE_CHANNEL=beta \
             ${EXTRA[@]+"${EXTRA[@]}"} -quiet build 2>&1 | tee build.log || { grep -E "error:" build.log | sort -u | head -30 | sed 's/^/::error::/'; exit 1; }
           APP="build/Build/Products/$PRODUCTS/Encore.app"
           mkdir -p out
@@ -199,6 +199,6 @@ jobs:
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Encore-${{ matrix.platform }}-test
+          name: Encore-${{ matrix.platform }}-${{ matrix.runner }}
           path: Encore/out/*
           retention-days: 30
