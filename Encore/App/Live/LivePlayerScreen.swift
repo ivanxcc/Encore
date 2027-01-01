@@ -95,6 +95,19 @@ struct LivePlayerScreen: View {
             reveal(controls: false)
         }
         .onDisappear { session.close() }
+        .onReceive(NotificationCenter.default.publisher(for: .init("check"))) { note in
+            switch note.object as? String {
+            case "list": openList()
+            case "closelist": closeList()
+            case "controls":
+                #if os(tvOS)
+                openControls()
+                #else
+                reveal()
+                #endif
+            default: break
+            }
+        }
         .onChange(of: session.channel.id) { _, _ in reveal(controls: showsControls) }
         .onChange(of: session.phase) { _, phase in if phase == .playing { reveal(controls: showsControls) } }
     }

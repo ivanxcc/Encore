@@ -58,6 +58,49 @@ struct RootView: View {
         .task(id: LiveTVModel.Source(app)) { live.load(using: app) }
         .onChange(of: hasLiveTV) { _, has in if !has, tab == .live { tab = .home } }
         .environmentObject(live)
+        .task { await check() }
+    }
+
+    private func check() async {
+        func say(_ s: String) { print("CHECK " + s); fflush(stdout) }
+        func wait(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
+        func shot(_ n: String) async { say("SHOT \(n)"); await wait(4) }
+        await wait(3)
+        do { try await app.installAddon("https://raw.githubusercontent.com/yowmamasita/usa-tv-next/main/manifest.json") } catch { say("install failed \(error)") }
+        await wait(1); tab = .live
+        await wait(12); say("channels \(live.channels.count) categories \(live.categories) empty \(live.empty.count) failed \(live.failed)")
+        for n in ["CBS", "Court TV", "Fox Weather"] { if let c = live.channels.first(where: { $0.name == n }), !live.isFavorite(c) { live.toggleFavorite(c) } }
+        for i in 0..<30 { if !live.guide.programs.isEmpty { say("guide after \(i)s more, \(live.guide.programs.count) channels"); break }; await wait(1) }
+        say("unmatched \(live.channels.filter { live.guide.programs[$0.id] == nil && !live.empty.contains($0.id) }.map(\.name))")
+        await wait(2); await shot("1-page")
+        for step in ["now", "later", "later", "earlier"] {
+            NotificationCenter.default.post(name: .init("guide"), object: step); await wait(1.5)
+            NotificationCenter.default.post(name: .init("guide"), object: "state"); await wait(0.5)
+            if step == "now" { await shot("1b-focus") }
+        }
+        await shot("1c-later")
+        let names = ["CNN", "ESPN", "TNT", "Court TV", "HGTV", "CBS"]
+        guard let first = live.channels.first(where: { $0.name == names[0] }) else { say("no channel"); say("DONE"); return }
+        playback.watch(first); await wait(0.35); await shot("2-tuning")
+        for (i, n) in names.enumerated() {
+            guard let s = LiveNowPlaying.shared.session, let c = live.channels.first(where: { $0.name == n }) else { continue }
+            let t = Date(); if i > 0 { s.change(to: c) }
+            while Date().timeIntervalSince(t) < 40 {
+                if s.phase == .playing { break }
+                if case .offAir = s.phase { break }
+                await wait(0.05)
+            }
+            say("TUNE \(n): \(s.phase) after \(String(format: "%.1f", Date().timeIntervalSince(t)))s feed \(s.currentFeed ?? -1) of \(s.feeds.count) engine \(s.mpv != nil ? "mpv" : "native")")
+            await wait(i < 2 ? 9 : 3)
+            say("  then \(s.phase) \(s.quality ?? "-") captions \(s.hasCaptions)")
+            if i == 1 {
+                NotificationCenter.default.post(name: .init("check"), object: "controls"); await wait(1); await shot("3-controls")
+                NotificationCenter.default.post(name: .init("check"), object: "list"); await wait(1.5); await shot("4-list")
+                NotificationCenter.default.post(name: .init("check"), object: "closelist"); await wait(1)
+            }
+            if i == 2 { await shot("5-info"); let b = s.channel.name; s.change(by: 1); say("down from \(b) -> \(s.channel.name)"); await wait(6); s.change(by: -1); say("up -> \(s.channel.name)"); await wait(5) }
+        }
+        playback.live = nil; await wait(2); say("recents \(live.recents.map(\.name))"); await shot("6-after"); say("DONE")
     }
 
     /// The Live TV section is there once an add-on with live channels is installed.

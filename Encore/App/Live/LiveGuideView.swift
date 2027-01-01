@@ -129,6 +129,11 @@ struct GuideBoard: View {
         #endif
         .task { await keepTime() }
         .onChange(of: focus) { _, spot in moved(to: spot) }
+        .onReceive(NotificationCenter.default.publisher(for: .init("guide"))) { note in
+            guard let to = note.object as? String else { return }
+            if to == "state" { print("CHECK guide focus \(String(describing: focus)) from \(from) item \(holder.detail.item?.program?.title ?? "-")"); fflush(stdout) }
+            else if let c = channels.dropFirst(2).first { focus = to == "now" ? spot(c.id, at: now) : GuideSpot(channel: c.id, place: to == "later" ? .later : .earlier) }
+        }
         .alert(upcoming?.program?.title ?? "", isPresented: Binding(get: { upcoming != nil }, set: { if !$0 { upcoming = nil } }),
                presenting: upcoming) { item in
             Button("Watch \(item.channel.name) Now") { onWatch(item.channel) }

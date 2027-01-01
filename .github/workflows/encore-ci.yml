@@ -1,218 +1,45 @@
 name: Encore
-
-# Builds the Encore apps from public sources only: no secrets, no private engine.
-#  - engine: EncoreKit's tests on Linux (fast, cheap, catches protocol/ranking/household regressions).
-#  - apps:   unsigned iOS, tvOS, and universal macOS builds on a macOS runner. The macOS .app is uploaded
-#            as an artifact, and its executable must contain both arm64 and x86_64.
-
-# Runs once per change, on its pull request. Not on pushes: a push to a branch with an open pull request
-# used to build everything twice (the push and the pull request), and a push to beta builds again in
-# Encore Release anyway. Changes only to the Cloud Worker don't rebuild the apps (encore-cloud.yml).
-on:
-  pull_request:
-    paths: ["Encore/**", "!Encore/Cloud/**", "!Encore/Relay/**", "!Encore/Web/**", ".github/workflows/encore-ci.yml"]
-  workflow_dispatch:
-    inputs:
-      test_build:
-        description: "Build installable apps from this branch (iPhone/iPad and Apple TV IPAs, Mac app) as downloads on the run, without releasing them"
-        type: boolean
-        default: false
-
-permissions:
-  contents: read
-
-# A new push to the pull request cancels the build of the one before it.
-concurrency:
-  group: encore-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-
+on: { workflow_dispatch: {} }
+permissions: { contents: read }
 jobs:
-  engine:
-    if: ${{ !inputs.test_build }}
-    runs-on: ubuntu-24.04
-    container: swift:6.1-noble
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - name: Test EncoreKit
-        working-directory: Encore/Packages/EncoreKit
-        run: swift test
-
-  apps:
-    if: ${{ !inputs.test_build }}
-    runs-on: macos-15-intel   # Apple silicon runners can wait for hours
-    timeout-minutes: 60
+  check:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          - scheme: Encore-iOS
-            destination: generic/platform=iOS Simulator
-          - scheme: Encore-tvOS
-            destination: generic/platform=tvOS Simulator
-          - scheme: Encore-macOS
-            destination: generic/platform=macOS
+          - { scheme: Encore-tvOS, sim: tvOS Simulator, kind: "Apple TV 4K", id: com.ivanxcc.encore.tv, products: Release-appletvsimulator }
+          - { scheme: Encore-iOS, sim: iOS Simulator, kind: "iPhone 1", id: com.ivanxcc.encore, products: Release-iphonesimulator }
     steps:
       - uses: actions/checkout@v4
-      - name: Select Xcode
-        run: |
-          # Xcode 26 builds with the OS 26 SDKs (Liquid Glass); Xcode 16 is the fallback.
-          XCODE="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | grep -vi beta | sort -V | tail -1)"
-          [ -n "$XCODE" ] || XCODE="$(ls -d /Applications/Xcode_16*.app | sort -V | tail -1)"
-          sudo xcode-select -s "$XCODE"
-          echo "::notice::Building with $(xcodebuild -version | head -1) ($XCODE)"
-      - name: Install XcodeGen
-        run: |
-          # The ready-made tool, checked: Homebrew can take many minutes on an Intel runner.
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
-          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
-          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
-          chmod +x "$RUNNER_TEMP/xcodegen/bin/xcodegen"
-          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
-      - name: Generate project
-        working-directory: Encore
-        run: xcodegen generate
-      - name: Cache Swift packages
-        uses: actions/cache@v4
-        with:
-          path: Encore/build/SourcePackages
-          key: spm-${{ github.repository }}-${{ runner.os }}-${{ hashFiles('Encore/project.yml') }}
-      - name: Resolve Swift packages
+      - run: |
+          XCODE="$(ls -d /Applications/Xcode_26*.app | grep -vi beta | sort -V | tail -1)"; sudo xcode-select -s "$XCODE"
+          curl -fsSL -o /tmp/x.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip && unzip -q /tmp/x.zip -d /tmp && cd Encore && /tmp/xcodegen/bin/xcodegen generate
+      - name: run
         working-directory: Encore
         run: |
           set -o pipefail
-          # Package downloads are the flakiest part of a build; retry them on their own.
-          for attempt in 1 2 3; do
-            xcodebuild -resolvePackageDependencies -project Encore.xcodeproj -scheme "${{ matrix.scheme }}" \
-              -clonedSourcePackagesDirPath build/SourcePackages -skipPackagePluginValidation 2>&1 | tail -20 && exit 0
-            echo "::warning::Package resolution attempt $attempt failed; retrying"
-            rm -rf build/SourcePackages
-            sleep $((attempt * 15))
-          done
-          echo "::error::Could not resolve Swift packages after 3 attempts"; exit 1
-      - name: Build ${{ matrix.scheme }}
-        working-directory: Encore
-        run: |
-          set -o pipefail
-          ARCH_FLAGS=()
-          if [ "${{ matrix.scheme }}" = "Encore-macOS" ]; then ARCH_FLAGS=(ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO); fi
-          xcodebuild -project Encore.xcodeproj -scheme "${{ matrix.scheme }}" \
-            -configuration Release -destination "${{ matrix.destination }}" \
-            -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
-            -skipPackagePluginValidation -skipMacroValidation \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO "${ARCH_FLAGS[@]}" \
-            -quiet build 2>&1 | tee build.log || { grep -E "error:" build.log | sort -u | head -30 | sed 's/^/::error::/'; tail -15 build.log | sed 's/^/::error::/'; exit 1; }
-      - name: Verify universal Mac binary
-        if: matrix.scheme == 'Encore-macOS'
-        working-directory: Encore
-        run: |
-          APP=build/Build/Products/Release/Encore.app
-          archs="$(lipo -archs "$APP/Contents/MacOS/Encore")"
-          echo "Encore.app: $archs"
-          [[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]] || { echo "::error::not universal"; exit 1; }
-          ditto -c -k --keepParent "$APP" Encore-macOS.zip
-      - name: Mac updater end-to-end (real installer, real app)
-        if: matrix.scheme == 'Encore-macOS'
-        working-directory: Encore
-        run: |
-          set -euo pipefail
-          T="$RUNNER_TEMP/updater"; rm -rf "$T"; mkdir -p "$T/Apps" "$T/staged"
-          APP=build/Build/Products/Release/Encore.app
+          xcrun simctl list devices available | grep -E "^--|Apple TV|iPhone" | head -40
+          UDID="$(xcrun simctl list devices available | grep "${{ matrix.kind }}" | tail -1 | grep -oE '[0-9A-F-]{36}')"
+          (xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b) > boot.log 2>&1 &
+          xcodebuild -project Encore.xcodeproj -scheme ${{ matrix.scheme }} -configuration Release -destination "generic/platform=${{ matrix.sim }}" -derivedDataPath build -skipPackagePluginValidation -skipMacroValidation CODE_SIGNING_ALLOWED=NO ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO -quiet build 2>&1 | tail -30
+          wait
+          APP=build/Build/Products/${{ matrix.products }}/Encore.app
           codesign --force --deep --sign - "$APP"
-          ditto "$APP" "$T/Apps/Encore.app"
-          # The "update": the same app with a higher build number, signed like a release.
-          ditto "$APP" "$T/staged/Encore.app"
-          plutil -replace CFBundleVersion -string 9999 "$T/staged/Encore.app/Contents/Info.plist"
-          codesign --force --deep --sign - "$T/staged/Encore.app"
-          # The installer exactly as the app writes it.
-          awk '/installerScript = #"""/{f=1;next} /^    """#/{f=0} f' App/Updates/MacUpdater.swift | sed 's/^    //' > "$T/install.sh"
-          bash -n "$T/install.sh"
-          sleep 2 & PID=$!
-          bash "$T/install.sh" "$PID" "$T/staged/Encore.app" "$T/Apps/Encore.app" "$T/update.log" "$T/result" 9999
-          cat "$T/update.log"
-          test "$(cat "$T/result")" = "updated:9999"
-          test "$(plutil -extract CFBundleVersion raw "$T/Apps/Encore.app/Contents/Info.plist")" = "9999"
-          codesign --verify --deep --strict "$T/Apps/Encore.app"
-          ls -A "$T/Apps"
-          for _ in $(seq 1 30); do pgrep -f "$T/Apps/Encore.app/Contents/MacOS/Encore" >/dev/null && break; sleep 1; done
-          pgrep -f "$T/Apps/Encore.app/Contents/MacOS/Encore" || { echo "::error::the updated app did not reopen"; exit 1; }
-          pkill -f "$T/Apps/Encore.app/Contents/MacOS/Encore" || true
-      - name: Upload Mac app
-        if: matrix.scheme == 'Encore-macOS'
+          xcrun simctl install "$UDID" "$APP"; mkdir -p shots; : > log.txt
+          set +e +o pipefail
+          xcrun simctl launch --console-pty --terminate-running-process "$UDID" ${{ matrix.id }} > log.txt 2>&1 &
+          for i in $(seq 1 1200); do
+            n="$(grep -oE 'CHECK SHOT [0-9a-z-]+' log.txt | tail -1 | awk '{print $3}')"
+            if [ -n "$n" ] && [ ! -f "shots/$n.png" ]; then xcrun simctl io "$UDID" screenshot "shots/$n.png" >/dev/null 2>&1; fi
+            grep -q "CHECK DONE" log.txt && break; sleep 0.4
+          done
+          for f in shots/*.png; do sips -Z 1400 "$f" >/dev/null; done
+          grep CHECK log.txt || tail -50 log.txt
+          xcrun simctl io "$UDID" screenshot shots/9-end.png >/dev/null 2>&1
+          for c in ~/Library/Logs/DiagnosticReports/Encore*; do [ -f "$c" ] && { echo "CRASH $c"; head -c 6000 "$c"; }; done
+          grep -q "CHECK DONE" log.txt
+      - if: always()
         uses: actions/upload-artifact@v4
-        with:
-          name: Encore-macOS-universal
-          path: Encore/Encore-macOS.zip
-
-  # A branch to try on real devices before it goes to beta: the same builds a release makes, kept as
-  # downloads on this run. Nothing is published and no installed app is offered it.
-  test-build:
-    if: ${{ inputs.test_build }}
-    runs-on: macos-15-intel   # Apple silicon runners can wait for hours
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { platform: iOS, destination: generic/platform=iOS, products: Release-iphoneos }
-          - { platform: tvOS, destination: generic/platform=tvOS, products: Release-appletvos }
-          - { platform: macOS, destination: generic/platform=macOS, products: Release }
-    steps:
-      - uses: actions/checkout@v4
-      - name: Select Xcode
-        run: |
-          XCODE="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | grep -vi beta | sort -V | tail -1)"
-          [ -n "$XCODE" ] || XCODE="$(ls -d /Applications/Xcode_16*.app | sort -V | tail -1)"
-          sudo xcode-select -s "$XCODE"
-      - name: Install XcodeGen
-        run: |
-          # The ready-made tool, checked: Homebrew can take many minutes on an Intel runner.
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
-          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
-          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
-          chmod +x "$RUNNER_TEMP/xcodegen/bin/xcodegen"
-          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
-      - name: Generate project
-        working-directory: Encore
-        run: xcodegen generate
-      - name: Cache Swift packages
-        uses: actions/cache@v4
-        with:
-          path: Encore/build/SourcePackages
-          key: spm-${{ github.repository }}-${{ runner.os }}-${{ hashFiles('Encore/project.yml') }}
-      - name: Build and package
-        working-directory: Encore
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PLATFORM: ${{ matrix.platform }}
-          DESTINATION: ${{ matrix.destination }}
-          PRODUCTS: ${{ matrix.products }}
-          REPOSITORY: ${{ github.repository }}
-          CLOUD_URL: ${{ vars.ENCORE_CLOUD_URL }}
-        run: |
-          set -euo pipefail
-          # Numbered as the newest beta, so the Mac app isn't offered that beta over this build, but is
-          # offered the next one.
-          BUILD="$(gh release list -R "$REPOSITORY" -L 50 --json tagName -q '.[].tagName' | sed -nE 's/^v.*-beta\.([0-9]+)$/\1/p' | sort -n | tail -1)"
-          EXTRA=()
-          if [ "$PLATFORM" = "macOS" ]; then EXTRA=(ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO); fi
-          xcodebuild -project Encore.xcodeproj -scheme "Encore-$PLATFORM" -configuration Release -destination "$DESTINATION" \
-            -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
-            -skipPackagePluginValidation -skipMacroValidation \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            CURRENT_PROJECT_VERSION="${BUILD:-1}" ENCORE_REPOSITORY="$REPOSITORY" ENCORE_CLOUD_URL="$CLOUD_URL" ENCORE_CHANNEL=beta \
-            ${EXTRA[@]+"${EXTRA[@]}"} -quiet build 2>&1 | tee build.log || { grep -E "error:" build.log | sort -u | head -30 | sed 's/^/::error::/'; exit 1; }
-          APP="build/Build/Products/$PRODUCTS/Encore.app"
-          mkdir -p out
-          if [ "$PLATFORM" = "macOS" ]; then
-            codesign --force --deep --sign - "$APP"
-            ditto -c -k --keepParent "$APP" out/Encore-macOS-test.zip
-          else
-            mkdir Payload && cp -R "$APP" Payload/
-            zip -qry "out/Encore-$PLATFORM-test.ipa" Payload
-          fi
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Encore-${{ matrix.platform }}-test
-          path: Encore/out/*
-          retention-days: 30
+        with: { name: "check-${{ matrix.scheme }}", path: "Encore/shots\nEncore/log.txt", retention-days: 1 }

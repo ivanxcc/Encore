@@ -8,7 +8,7 @@ import EncoreKit
 final class LiveNowPlaying {
     static let shared = LiveNowPlaying()
 
-    private weak var session: LivePlayerSession?
+    weak var session: LivePlayerSession?
     private var targets: [(MPRemoteCommand, Any)] = []
     private var artwork: (id: String, image: MPMediaItemArtwork)?
 
